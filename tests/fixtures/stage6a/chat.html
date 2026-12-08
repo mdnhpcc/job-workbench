@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>本地虚构会话</title>
+<div id="conversation" data-job-id="fixture-job-1" data-company="虚构科技" data-title="本地测试岗位">
+  <h1>虚构科技 · 本地测试岗位</h1>
+  <div id="messages"></div>
+  <textarea id="message-input"></textarea><button id="send-text">发送文字到本地页面</button>
+  <input id="image-file" type="file" accept="image/png"><button id="send-image">发送图片到本地页面</button>
+</div><div id="chat-list"></div>
+<script>
+const params=new URLSearchParams(location.search), conversation=document.querySelector('#conversation');
+conversation.dataset.jobId=params.get('job_id')||conversation.dataset.jobId;
+conversation.dataset.company=params.get('company')||conversation.dataset.company;
+conversation.dataset.title=params.get('title')||conversation.dataset.title;
+conversation.querySelector('h1').textContent=`${conversation.dataset.company} · ${conversation.dataset.title}`;
+const messages=document.querySelector('#messages');
+function append(text){const node=document.createElement('div');node.className='message own';node.textContent=text;messages.append(node);
+const row=document.createElement('div');row.className='chat-row';row.dataset.company=conversation.dataset.company;row.textContent=text;document.querySelector('#chat-list').replaceChildren(row)}
+document.querySelector('#send-text').onclick=()=>append(document.querySelector('#message-input').value);
+document.querySelector('#send-image').onclick=()=>{const file=document.querySelector('#image-file').files[0];if(file)append(file.name)};
+</script></html>

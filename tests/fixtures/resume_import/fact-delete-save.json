@@ -1,0 +1,625 @@
+{
+  "original": {
+    "basic_info": [
+      {
+        "id": "basic",
+        "text": "TEST ONLY basic",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "label": "姓名"
+      }
+    ],
+    "summary": [
+      {
+        "id": "summary",
+        "text": "TEST ONLY summary",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ],
+    "education": [
+      {
+        "id": "education",
+        "text": "TEST ONLY education",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ],
+    "certificates": [
+      {
+        "id": "certificate",
+        "text": "TEST ONLY certificate",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ],
+    "projects": [
+      {
+        "id": "p1",
+        "name": "TEST ONLY p1",
+        "role": "",
+        "time": "",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "groups": [
+          {
+            "id": "p1_g",
+            "title": "职责",
+            "source": {
+              "kind": "pdf",
+              "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        ],
+        "content": [
+          {
+            "id": "p1_body",
+            "text": "TEST ONLY p1_body",
+            "source": {
+              "kind": "pdf",
+              "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "group_id": "p1_g"
+          }
+        ]
+      },
+      {
+        "id": "p2",
+        "name": "TEST ONLY p2",
+        "role": "",
+        "time": "",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "groups": [
+          {
+            "id": "p2_g",
+            "title": "职责",
+            "source": {
+              "kind": "pdf",
+              "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        ],
+        "content": [
+          {
+            "id": "p2_body",
+            "text": "TEST ONLY p2_body",
+            "source": {
+              "kind": "pdf",
+              "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "group_id": "p2_g"
+          }
+        ]
+      }
+    ],
+    "work_experiences": [
+      {
+        "id": "w",
+        "company": "TEST ONLY",
+        "position": "",
+        "time": "",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "content": [
+          {
+            "id": "w_body",
+            "text": "TEST ONLY w_body",
+            "source": {
+              "kind": "pdf",
+              "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "id": "skill",
+        "text": "TEST ONLY skill",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ],
+    "presentation": {
+      "basic": {
+        "text_sha256": "d233a24b4036bb0fcaceebc35d177364af74c4358e863d5fd6c0b5a4a7b47b49",
+        "runs": [
+          {
+            "start": 0,
+            "end": 15,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "summary": {
+        "text_sha256": "f1e82625299b13fbeafaa83a1f3db0034af8af83248ca9580645a74e148b7490",
+        "runs": [
+          {
+            "start": 0,
+            "end": 17,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "education": {
+        "text_sha256": "14a032c62e201d2764f180ec670c4a2934520b26d0304d0b6226c3d49e198eb1",
+        "runs": [
+          {
+            "start": 0,
+            "end": 19,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "certificate": {
+        "text_sha256": "fde53b60cecfbbc7ff860586ab15a7b0757001c2d7f950a4388e9dc3a1ec8eb2",
+        "runs": [
+          {
+            "start": 0,
+            "end": 21,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "skill": {
+        "text_sha256": "22f884d4233a95c109c2f7f17de611ee590ad67d8ebd354d2c84cf99bb700c8e",
+        "runs": [
+          {
+            "start": 0,
+            "end": 15,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "p1_body": {
+        "text_sha256": "a59b4f7a040acec9fa9d19620731f0b18f09fba88d907917f2b45c07df94c52a",
+        "runs": [
+          {
+            "start": 0,
+            "end": 17,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "p2_body": {
+        "text_sha256": "86eae72ea20cdaf7a61f2ebbff3c6d0fa12c99100f81f58aaa83f36a02867542",
+        "runs": [
+          {
+            "start": 0,
+            "end": 17,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "w_body": {
+        "text_sha256": "e3365bf67598aff679060e009f9fc7ba997c811f35096ed153488f0431ab3967",
+        "runs": [
+          {
+            "start": 0,
+            "end": 16,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      }
+    }
+  },
+  "draft": {
+    "basic_info": [
+      {
+        "id": "basic",
+        "text": "TEST ONLY basic",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "label": "姓名"
+      }
+    ],
+    "summary": [
+      {
+        "id": "summary",
+        "text": "TEST ONLY summary",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ],
+    "education": [
+      {
+        "id": "education",
+        "text": "TEST ONLY education",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ],
+    "certificates": [
+      {
+        "id": "certificate",
+        "text": "TEST ONLY certificate",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ],
+    "projects": [
+      {
+        "id": "p2",
+        "name": "TEST ONLY p2",
+        "role": "",
+        "time": "",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "groups": [
+          {
+            "id": "p2_g",
+            "title": "职责",
+            "source": {
+              "kind": "pdf",
+              "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        ],
+        "content": [
+          {
+            "id": "p2_body",
+            "text": "TEST ONLY p2_body",
+            "source": {
+              "kind": "pdf",
+              "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "group_id": "p2_g"
+          }
+        ]
+      }
+    ],
+    "work_experiences": [
+      {
+        "id": "w",
+        "company": "TEST ONLY",
+        "position": "",
+        "time": "",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "content": [
+          {
+            "id": "w_body",
+            "text": "TEST ONLY w_body",
+            "source": {
+              "kind": "pdf",
+              "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "id": "skill",
+        "text": "TEST ONLY skill",
+        "source": {
+          "kind": "pdf",
+          "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ],
+    "presentation": {
+      "basic": {
+        "text_sha256": "d233a24b4036bb0fcaceebc35d177364af74c4358e863d5fd6c0b5a4a7b47b49",
+        "runs": [
+          {
+            "start": 0,
+            "end": 15,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "summary": {
+        "text_sha256": "f1e82625299b13fbeafaa83a1f3db0034af8af83248ca9580645a74e148b7490",
+        "runs": [
+          {
+            "start": 0,
+            "end": 17,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "education": {
+        "text_sha256": "14a032c62e201d2764f180ec670c4a2934520b26d0304d0b6226c3d49e198eb1",
+        "runs": [
+          {
+            "start": 0,
+            "end": 19,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "certificate": {
+        "text_sha256": "fde53b60cecfbbc7ff860586ab15a7b0757001c2d7f950a4388e9dc3a1ec8eb2",
+        "runs": [
+          {
+            "start": 0,
+            "end": 21,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "skill": {
+        "text_sha256": "22f884d4233a95c109c2f7f17de611ee590ad67d8ebd354d2c84cf99bb700c8e",
+        "runs": [
+          {
+            "start": 0,
+            "end": 15,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "p1_body": {
+        "text_sha256": "a59b4f7a040acec9fa9d19620731f0b18f09fba88d907917f2b45c07df94c52a",
+        "runs": [
+          {
+            "start": 0,
+            "end": 17,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "p2_body": {
+        "text_sha256": "86eae72ea20cdaf7a61f2ebbff3c6d0fa12c99100f81f58aaa83f36a02867542",
+        "runs": [
+          {
+            "start": 0,
+            "end": 17,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      },
+      "w_body": {
+        "text_sha256": "e3365bf67598aff679060e009f9fc7ba997c811f35096ed153488f0431ab3967",
+        "runs": [
+          {
+            "start": 0,
+            "end": 16,
+            "font": "ArialMT",
+            "color": "#222222"
+          }
+        ]
+      }
+    }
+  },
+  "request": {
+    "expected_current_fact_version_id": null,
+    "payload": {
+      "basic_info": [
+        {
+          "id": "basic",
+          "text": "TEST ONLY basic",
+          "source": {
+            "kind": "pdf",
+            "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "label": "姓名"
+        }
+      ],
+      "summary": [
+        {
+          "id": "summary",
+          "text": "TEST ONLY summary",
+          "source": {
+            "kind": "pdf",
+            "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ],
+      "education": [
+        {
+          "id": "education",
+          "text": "TEST ONLY education",
+          "source": {
+            "kind": "pdf",
+            "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ],
+      "certificates": [
+        {
+          "id": "certificate",
+          "text": "TEST ONLY certificate",
+          "source": {
+            "kind": "pdf",
+            "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ],
+      "projects": [
+        {
+          "id": "p2",
+          "name": "TEST ONLY p2",
+          "role": "",
+          "time": "",
+          "source": {
+            "kind": "pdf",
+            "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "groups": [
+            {
+              "id": "p2_g",
+              "title": "职责",
+              "source": {
+                "kind": "pdf",
+                "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+          ],
+          "content": [
+            {
+              "id": "p2_body",
+              "text": "TEST ONLY p2_body",
+              "source": {
+                "kind": "pdf",
+                "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              "group_id": "p2_g"
+            }
+          ]
+        }
+      ],
+      "work_experiences": [
+        {
+          "id": "w",
+          "company": "TEST ONLY",
+          "position": "",
+          "time": "",
+          "source": {
+            "kind": "pdf",
+            "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "content": [
+            {
+              "id": "w_body",
+              "text": "TEST ONLY w_body",
+              "source": {
+                "kind": "pdf",
+                "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+          ]
+        }
+      ],
+      "skills": [
+        {
+          "id": "skill",
+          "text": "TEST ONLY skill",
+          "source": {
+            "kind": "pdf",
+            "locator": "file:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ],
+      "presentation": {
+        "basic": {
+          "text_sha256": "d233a24b4036bb0fcaceebc35d177364af74c4358e863d5fd6c0b5a4a7b47b49",
+          "runs": [
+            {
+              "start": 0,
+              "end": 15,
+              "font": "ArialMT",
+              "color": "#222222"
+            }
+          ]
+        },
+        "summary": {
+          "text_sha256": "f1e82625299b13fbeafaa83a1f3db0034af8af83248ca9580645a74e148b7490",
+          "runs": [
+            {
+              "start": 0,
+              "end": 17,
+              "font": "ArialMT",
+              "color": "#222222"
+            }
+          ]
+        },
+        "education": {
+          "text_sha256": "14a032c62e201d2764f180ec670c4a2934520b26d0304d0b6226c3d49e198eb1",
+          "runs": [
+            {
+              "start": 0,
+              "end": 19,
+              "font": "ArialMT",
+              "color": "#222222"
+            }
+          ]
+        },
+        "certificate": {
+          "text_sha256": "fde53b60cecfbbc7ff860586ab15a7b0757001c2d7f950a4388e9dc3a1ec8eb2",
+          "runs": [
+            {
+              "start": 0,
+              "end": 21,
+              "font": "ArialMT",
+              "color": "#222222"
+            }
+          ]
+        },
+        "skill": {
+          "text_sha256": "22f884d4233a95c109c2f7f17de611ee590ad67d8ebd354d2c84cf99bb700c8e",
+          "runs": [
+            {
+              "start": 0,
+              "end": 15,
+              "font": "ArialMT",
+              "color": "#222222"
+            }
+          ]
+        },
+        "p2_body": {
+          "text_sha256": "86eae72ea20cdaf7a61f2ebbff3c6d0fa12c99100f81f58aaa83f36a02867542",
+          "runs": [
+            {
+              "start": 0,
+              "end": 17,
+              "font": "ArialMT",
+              "color": "#222222"
+            }
+          ]
+        },
+        "w_body": {
+          "text_sha256": "e3365bf67598aff679060e009f9fc7ba997c811f35096ed153488f0431ab3967",
+          "runs": [
+            {
+              "start": 0,
+              "end": 16,
+              "font": "ArialMT",
+              "color": "#222222"
+            }
+          ]
+        }
+      }
+    },
+    "selection": null,
+    "import_preview_id": "preview_synthetic_pdf",
+    "paragraph_replacements": [],
+    "handled_unclassified_sources": [],
+    "unclassified_resolutions": [],
+    "review_confirmed": true
+  }
+}

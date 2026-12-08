@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>虚构岗位</title>
+<main><h1>虚构公司 · 后端工程师</h1><p>fixture-1</p><button id="contact">立即沟通</button></main>
+<script>
+const query = location.search;
+document.querySelector('#contact').onclick = () => {
+  if (new URLSearchParams(query).get('page') === 'new') window.open('chat.html' + query, '_blank');
+  else location.href = 'chat.html' + query;
+};
+</script>

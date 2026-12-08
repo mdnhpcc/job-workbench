@@ -1,0 +1,239 @@
+:root {
+  color: #17233d;
+  background: #f5f7fb;
+  font-family: Inter, "Microsoft YaHei", sans-serif;
+  --el-color-primary: #2563eb;
+  --el-border-color: #dce3ee;
+  --el-border-color-light: #e6ebf2;
+  --el-border-radius-base: 10px;
+  --el-border-radius-small: 8px;
+  --el-box-shadow-light: 0 12px 30px rgb(15 23 42 / 10%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 960px;
+  min-height: 100vh;
+  background: #f5f7fb;
+  color: #17233d;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  width: 236px;
+  padding: 22px 16px 18px;
+  color: #1e293b;
+  background: linear-gradient(180deg, #edf3fc 0%, #f4f7fc 100%);
+  border-right: 1px solid #dde6f4;
+}
+
+.brand-block {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 8px 20px;
+  border-bottom: 1px solid #dde6f4;
+}
+
+.brand-block strong {
+  display: block;
+  font-size: 17px;
+  color: #17233d;
+  letter-spacing: 0.03em;
+}
+
+.brand-block small {
+  display: block;
+  margin-top: 3px;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.brand-mark {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 800;
+  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+  border-radius: 10px;
+  box-shadow: 0 4px 10px rgb(37 99 235 / 22%);
+}
+
+.side-nav {
+  margin-top: 18px;
+  background: transparent !important;
+  border-right: 0 !important;
+}
+
+.side-nav .el-menu-item {
+  gap: 10px;
+  height: 44px;
+  margin: 4px 0;
+  padding: 0 14px !important;
+  color: #475569;
+  font-size: 14px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.side-nav .el-menu-item:hover {
+  color: #1e293b;
+  background: rgb(255 255 255 / 65%);
+}
+
+.side-nav .el-menu-item.is-active {
+  background: #ffffff;
+  color: #2563eb;
+  border: 1px solid #dbe7fb;
+  box-shadow: 0 2px 8px rgb(37 99 235 / 8%);
+  font-weight: 600;
+}
+
+.nav-icon {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+
+.workspace-shell {
+  min-width: 0;
+  flex: 1;
+  margin-left: 236px;
+}
+
+.statusbar {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 68px;
+  height: auto;
+  padding: 10px 30px;
+  background: rgb(255 255 255 / 92%);
+  border-bottom: 1px solid #e6ebf2;
+  backdrop-filter: blur(10px);
+}
+
+.topbar-title-group {
+  display: grid;
+  gap: 2px;
+}
+
+.topbar-title-group strong {
+  font-size: 17px;
+  font-weight: 700;
+  color: #17233d;
+}
+
+.topbar-subtitle {
+  display: block;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.main {
+  min-height: calc(100vh - 68px);
+  padding: 24px 30px 40px;
+}
+
+.eyebrow {
+  margin: 0 0 8px;
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+h1 {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.35;
+}
+
+.panel {
+  min-height: 520px;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 32px 36px;
+  background: #ffffff;
+  border: 1px solid #e6ebf2;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+}
+
+.el-card {
+  border: 1px solid #e6ebf2;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+}
+
+.el-select__wrapper,
+.el-input__wrapper {
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px #dce3ee inset;
+  transition: box-shadow 0.16s ease;
+}
+
+.el-select__wrapper:hover,
+.el-input__wrapper:hover {
+  box-shadow: 0 0 0 1px #b8c7de inset;
+}
+
+.el-select-dropdown {
+  border-radius: 10px;
+  border: 1px solid #e6ebf2;
+  box-shadow: 0 12px 30px rgb(15 23 42 / 10%);
+}
+
+.el-select-dropdown__item {
+  border-radius: 6px;
+  margin: 2px 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.el-drawer {
+  border-radius: 14px 0 0 14px;
+  box-shadow: -8px 0 32px rgb(15 23 42 / 12%);
+}
+
+.el-tabs__item {
+  font-weight: 500;
+  color: #475569;
+}
+
+.el-tabs__item.is-active {
+  font-weight: 600;
+  color: #2563eb;
+}
+
+.el-tabs__nav-wrap::after {
+  background-color: #e6ebf2;
+}

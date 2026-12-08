@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import pytest
+
+from backend.db import connect
+from backend.sending.repository import SendConflict, SendRepository
+from backend.reviews.repository import ReviewRepository
+from backend.reviews.reviewer import ReviewInvocationError
+from backend.reviews.service import ReviewService
+from tests.support.review_fixtures import stage4_database, valid_response
+from tests.support.sending_fixtures import service
+
+
+def test_six_states_history_hide_restore_and_send_note(tmp_path):
+    sender, jobs, items, _ = service(tmp_path, 1)
+    repo = sender.repository
+    assert repo.status_for_jobs(jobs)[jobs[0]]["status"] == "pending_contact"
+    seq = 0
+    for state in ("awaiting_reply", "communicating", "interviewable", "rejected"):
+        value = repo.followup(jobs[0], state, seq)
+        seq = value["version_seq"]
+    hidden = repo.followup(jobs[0], "hidden", seq)
+    assert hidden["status"] == "hidden"
+    with pytest.raises(SendConflict, match="JOB_HIDDEN"):
+        sender.approve("approval-hidden01", items)
+    restored = repo.followup(jobs[0], "restore", hidden["version_seq"])
+    assert restored["status"] == "rejected"
+    item = {**items[0], "send_images": False}
+    sender.approve("approval-follow01", [item])
+    sender.run_batch("approval-follow01")
+    # Send from non-pending_contact preserves the manual follow-up status; send from pending_contact advances to awaiting_reply.
+    assert repo.status_for_jobs(jobs)[jobs[0]]["status"] == "rejected"
+    sender2, jobs2, items2, _ = service(tmp_path / "pending", 1)
+    sender2.approve("approval-follow02", [{**items2[0], "send_images": False}])
+    sender2.run_batch("approval-follow02")
+    assert sender2.repository.status_for_jobs(jobs2)[jobs2[0]]["status"] == "awaiting_reply"
+    with connect(sender2.repository.path) as cx:
+        statuses = [row[0] for row in cx.execute("SELECT status FROM job_followup_status_versions WHERE job_id=? ORDER BY seq", (jobs2[0],))]
+        note = cx.execute("SELECT note FROM job_followup_status_versions WHERE job_id=? ORDER BY seq DESC LIMIT 1", (jobs2[0],)).fetchone()[0]
+    assert statuses == ["awaiting_reply"]
+    assert note == "仅文字"
+
+
+def test_status_compare_and_swap(tmp_path):
+    sender, jobs, _, _ = service(tmp_path, 1)
+    repo = sender.repository
+    repo.followup(jobs[0], "awaiting_reply", 0)
+    with pytest.raises(SendConflict, match="FOLLOWUP_VERSION_CONFLICT"):
+        repo.followup(jobs[0], "rejected", 0)
+
+
+def test_followup_history_stays_visible_after_threshold_and_rescreen_failure(tmp_path):
+    path = stage4_database(tmp_path, 1)
+    reviews = ReviewRepository(path)
+
+    class Reviewer:
+        def review(self, request):
+            return valid_response(request.review_input)
+
+    review_service = ReviewService(reviews, Reviewer())
+    batch = review_service.create_batch(mode="fake", job_ids=[1], quantity=None, search="")
+    review_service.run(batch["id"])
+    assert review_service.wait(batch["id"])["status"] == "completed"
+    followup = SendRepository(path)
+    followup.followup(1, "awaiting_reply", 0)
+    policy = reviews.current_policy()
+    reviews.save_policy(policy["id"], {"threshold": 100, "single_day_off_adjustment": -20, "double_day_off_adjustment": 0, "alternate_weekends_adjustment": 0, "full_insurance_housing_fund_adjustment": 0, "bonus_preference_points": 0, "bonus_preference_cap": 10})
+    class FailingReviewer:
+        def review(self, request):
+            raise ReviewInvocationError("CONNECT_ERROR")
+
+    review_service.reviewer = FailingReviewer()
+    failed = review_service.create_batch(mode="fake", job_ids=[1], quantity=None, search="")
+    review_service.run(failed["id"])
+    assert review_service.wait(failed["id"])["status"] == "completed"
+    assert reviews.board(search="", sort="status_updated", page=1, page_size=10)["items"] == []
+    item = reviews.board(search="", sort="status_updated", page=1, page_size=10, status="awaiting_reply")["items"][0]
+    assert item["followup"]["status"] == "awaiting_reply" and item["latest_failure"] == "CONNECT_ERROR"
+
+
+def test_direct_awaiting_to_interviewable_and_undo_restore_audit_trail(tmp_path):
+    from backend.db import transaction
+    from backend.sending.repository import SendIntegrityError
+
+    sender, jobs, _, _ = service(tmp_path, 3)
+    repo = sender.repository
+    job_a, job_b, job_c = jobs
+
+    # 1. Direct awaiting_reply -> interviewable and undo back to awaiting_reply -> undo back to pending_contact
+    v1 = repo.followup(job_a, "awaiting_reply", 0)
+    assert v1["status"] == "awaiting_reply" and v1["previous_status"] == "pending_contact"
+
+    v2 = repo.followup(job_a, "interviewable", v1["version_seq"])
+    assert v2["status"] == "interviewable" and v2["previous_status"] == "awaiting_reply"
+
+    v3 = repo.followup(job_a, "restore", v2["version_seq"])
+    assert v3["status"] == "awaiting_reply" and v3["previous_status"] == "interviewable"
+    assert v3["version_seq"] > v2["version_seq"]
+
+    # Stale CAS version fails on restore
+    with pytest.raises(SendConflict, match="FOLLOWUP_VERSION_CONFLICT"):
+        repo.followup(job_a, "restore", v2["version_seq"])
+
+    # Undo from awaiting_reply (when preceded by pending_contact) returns to pending_contact
+    b1 = repo.followup(job_b, "awaiting_reply", 0)
+    b2 = repo.followup(job_b, "restore", b1["version_seq"])
+    assert b2["status"] == "pending_contact" and b2["previous_status"] == "awaiting_reply"
+    # Cannot restore from pending_contact
+    with pytest.raises(SendConflict, match="FOLLOWUP_TRANSITION_INVALID"):
+        repo.followup(job_b, "restore", b2["version_seq"])
+
+    # 2. Undo from communicating and rejected preserves append-only history
+    b3 = repo.followup(job_b, "awaiting_reply", b2["version_seq"])
+    b4 = repo.followup(job_b, "communicating", b3["version_seq"])
+    b5 = repo.followup(job_b, "restore", b4["version_seq"])
+    assert b5["status"] == "awaiting_reply" and b5["previous_status"] == "communicating"
+
+    b6 = repo.followup(job_b, "rejected", b5["version_seq"])
+    b7 = repo.followup(job_b, "restore", b6["version_seq"])
+    assert b7["status"] == "awaiting_reply" and b7["previous_status"] == "rejected"
+
+    # 3. Legacy non-hidden row with NULL previous_status falls back to pending_contact on undo
+    c1 = repo.followup(job_c, "awaiting_reply", 0)
+    with transaction(repo.path) as cx:
+        cx.execute("UPDATE job_followup_status_versions SET previous_status=NULL WHERE seq=?", (c1["version_seq"],))
+    c2 = repo.followup(job_c, "restore", c1["version_seq"])
+    assert c2["status"] == "pending_contact" and c2["previous_status"] == "awaiting_reply"
+
+    # 4. Hide + restore preserves previous_status; subsequent restore whose previous_status is 'hidden' is rejected safely
+    c3 = repo.followup(job_c, "awaiting_reply", c2["version_seq"])
+    c4 = repo.followup(job_c, "hidden", c3["version_seq"])
+    c5 = repo.followup(job_c, "restore", c4["version_seq"])
+    assert c5["status"] == "awaiting_reply" and c5["previous_status"] == "hidden"
+    with pytest.raises(SendIntegrityError, match="FOLLOWUP_RESTORE_STATUS_INVALID"):
+        repo.followup(job_c, "restore", c5["version_seq"])
+
+    # Verify full append-only audit trail for job_a
+    with connect(repo.path) as cx:
+        rows = cx.execute(
+            "SELECT status, previous_status, source FROM job_followup_status_versions WHERE job_id=? ORDER BY seq ASC",
+            (job_a,),
+        ).fetchall()
+    assert [(r["status"], r["previous_status"], r["source"]) for r in rows] == [
+        ("awaiting_reply", "pending_contact", "manual"),
+        ("interviewable", "awaiting_reply", "manual"),
+        ("awaiting_reply", "interviewable", "manual"),
+    ]

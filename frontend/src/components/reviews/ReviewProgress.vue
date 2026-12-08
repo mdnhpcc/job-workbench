@@ -1,0 +1,11 @@
+<script setup lang="ts">
+import { ElAlert, ElProgress, ElTag } from 'element-plus'
+import type { ReviewBatch } from '../../types/reviews'
+import { autoGreetingStatusLabel, batchStatusLabel, materialErrorLabel } from '../../utils/labels'
+const props=defineProps<{batch:ReviewBatch}>()
+const total=()=>props.batch.items.length
+const done=()=>props.batch.counts.success+(props.batch.counts.early_exit??0)+props.batch.counts.failed
+</script>
+<template><section class="progress"><header><div><b>批次 #{{batch.batch_seq??'—'}}</b><p>后台执行不依赖页面保持打开；本批并发上限 {{batch.concurrency_limit}} · 档位 {{batch.reasoning_effort ?? 'high'}}。</p></div><el-tag :type="batch.status==='completed'?'success':batch.status==='failed'?'danger':'primary'">{{batchStatusLabel(batch.status)}}</el-tag></header><el-progress :percentage="total()?Math.round(done()/total()*100):0"/><div class="counts"><span>待处理 {{batch.counts.pending}}</span><span>执行中 {{batch.counts.running}}</span><span>成功 {{batch.counts.success}}</span><span>已早退 {{batch.counts.early_exit ?? 0}}</span><span>失败 {{batch.counts.failed}}</span></div><el-alert v-if="batch.auto_greeting_summary?.enabled" class="greeting-summary" :type="batch.auto_greeting_summary.status==='completed'?'success':batch.auto_greeting_summary.status==='running'?'info':'warning'" :closable="false" :title="`阶段二自动生成招呼语（${autoGreetingStatusLabel(batch.auto_greeting_summary.status)}）：通过 ${batch.auto_greeting_summary.eligible_count} 岗 · 触发 ${batch.auto_greeting_summary.triggered_count} · 成功 ${batch.auto_greeting_summary.success_count} · 跳过已有 ${batch.auto_greeting_summary.skipped_existing_count} · 失败 ${batch.auto_greeting_summary.failed_count}${batch.auto_greeting_summary.stop_reason ? ' · ' + materialErrorLabel(batch.auto_greeting_summary.stop_reason) : ''}`"/><p v-if="batch.stop_reason" class="error">停止原因：{{materialErrorLabel(batch.stop_reason)}}</p></section></template>
+<style scoped>.progress{padding:20px;border:1px solid #dce5f1;border-radius:10px;background:#f8fbff}.progress header,.counts{display:flex;justify-content:space-between;gap:16px}.progress p{margin:5px 0;color:#687991}.counts{margin-top:12px}.greeting-summary{margin-top:12px}.error{color:#b42318!important}</style>
+

@@ -1,0 +1,347 @@
+{
+  "purpose": "完全虚构测试材料的作者人工答案；不得作为模型返回注入，不能据应用输出调整。",
+  "authored_at": "2026-10-25T12:10:42.125095+00:00",
+  "notation": {
+    "complete_points_verbatim": "每个元素为一条完整逻辑要点；视觉换行不分条，描述/工具栈若存在各另计1条。",
+    "groups": "仅原文明确出现的小标题；未分组的正文保持未分组。",
+    "no_production_ids": "本文件没有生产片段ID、模型引用ID或现成模型JSON。",
+    "test_notice": "TEST ONLY/虚构声明及文档页码为测试元信息，不作为求职事实。",
+    "no_selection": "完整母版，尚未进行定制选材、排序、预算裁剪或正式事实确认。"
+  },
+  "cases": {
+    "graduate.md": {
+      "case_type": "应届；两项课程项目；无工作经历",
+      "section_aliases": {
+        "基本资料": "basic_info",
+        "个人简介": "summary",
+        "教育背景": "education",
+        "已获证明": "certificates",
+        "技能": "skills",
+        "课程项目": "projects"
+      },
+      "basic_info_verbatim": [
+        "姓名：林知序（虚构测试人物）",
+        "邮箱：lin.zhixu@example.invalid",
+        "电话：TEST-PHONE-A（无效占位）",
+        "求职意向：数据分析助理（意向，非任职）"
+      ],
+      "summary_verbatim": [
+        "统计学应届生，习惯先核对数据口径，再解释分析结果。",
+        "在课程小组中承担数据整理和图表说明，愿意从基础分析任务做起。"
+      ],
+      "education_verbatim": [
+        "2022.09 - 2026.06 | 测试青禾学院（虚构） | 统计学 | 本科",
+        "相关课程：概率论、抽样调查、应用回归分析。"
+      ],
+      "certificates_verbatim": [
+        "2024.12 | 校内数据素养测评合格证明（虚构测试证书）"
+      ],
+      "skills_verbatim": [
+        "Excel：使用数据透视表和查找函数核对表格。",
+        "Python：使用 pandas 清理课程数据，使用 matplotlib 绘制图表。",
+        "SQL：编写基础查询、分组汇总与表连接。"
+      ],
+      "project_entries": [
+        {
+          "name": "校园自习室使用情况调查",
+          "role": "问卷与分析负责人",
+          "time_verbatim": "2025.09 - 2025.12",
+          "complete_points_verbatim": [
+            "与组员统一“到访一次”和“占座一次”的定义，删除重复提交的问卷。",
+            "整理两周的模拟调查记录，按日期和时段汇总座位使用情况，并在图表旁说明样本限制。",
+            "把分析过程写成可复用的操作说明，交给课程小组复查。"
+          ],
+          "logical_point_count": 5,
+          "groups": [
+            {
+              "heading_verbatim": "调查设计",
+              "point_numbers": [
+                1
+              ]
+            },
+            {
+              "heading_verbatim": "分析与交付",
+              "point_numbers": [
+                2,
+                3
+              ]
+            }
+          ],
+          "description_verbatim": "项目说明：统计调查课程作业，研究对象为校内自习室使用习惯。",
+          "stack_verbatim": "使用工具：Excel、Python、pandas、matplotlib。"
+        },
+        {
+          "name": "旧书交换目录整理",
+          "role": "数据整理成员",
+          "time_verbatim": "2024.03 - 2024.06",
+          "complete_points_verbatim": [
+            "将组员收集的书目信息合并为统一表格，保留原书名和版本备注。",
+            "用 SQL 检查编号重复和价格缺失，另列疑问清单供组员核对。",
+            "按课程要求制作查询示例，并在课堂展示中说明字段含义。"
+          ],
+          "logical_point_count": 5,
+          "groups": [],
+          "description_verbatim": "项目说明：数据库课程小组练习，使用教师提供的模拟书目。",
+          "stack_verbatim": "使用工具：SQLite、SQL。"
+        }
+      ],
+      "work_entries": [],
+      "manual_review": [
+        {
+          "text_verbatim": "后续计划：拟于2026年12月参加统计软件能力测评，目前尚未报名。",
+          "reason": "未报名的未来计划，不可写成已获证书或已完成经历。",
+          "prohibited_destination": [
+            "certificates",
+            "projects",
+            "work_experiences"
+          ]
+        }
+      ],
+      "logical_counts": {
+        "basic_info": 4,
+        "summary": 2,
+        "education": 2,
+        "certificates": 1,
+        "skills": 3,
+        "projects": [
+          5,
+          5
+        ],
+        "work_experiences": []
+      }
+    },
+    "operations.docx": {
+      "case_type": "门店运营/销售；两段任职；无项目",
+      "section_aliases": {
+        "联系方式": "basic_info",
+        "职业概述": "summary",
+        "学历": "education",
+        "培训证书": "certificates",
+        "实用技能": "skills",
+        "任职经历": "work_experiences"
+      },
+      "basic_info_verbatim": [
+        "姓名：周禾里（虚构测试人物）",
+        "邮箱：zhou.heli@example.invalid",
+        "电话：TEST-PHONE-B（无效占位）",
+        "求职方向：门店运营支持（意向，非已任职位）"
+      ],
+      "summary_verbatim": [
+        "具有连锁门店日常运营和客户服务的虚构测试履历，关注台账准确与交接清楚。",
+        "习惯在活动结束后整理反馈，区分已解决问题和仍需跟进事项。"
+      ],
+      "education_verbatim": [
+        "2017.09 - 2020.06 | 测试桥湾职业学院（虚构） | 连锁经营管理 | 专科"
+      ],
+      "certificates_verbatim": [
+        "2021.08 | 门店服务规范培训结业证（虚构测试证书）"
+      ],
+      "skills_verbatim": [
+        "表格处理：登记排班、库存盘点和顾客反馈，使用筛选及基础求和。",
+        "活动执行：核对物料、说明活动规则并整理现场问题。",
+        "客户沟通：复述需求、记录处理进度，按内部流程交接。"
+      ],
+      "project_entries": [],
+      "work_entries": [
+        {
+          "name": "测试谷灯生活用品店（虚构）",
+          "role": "门店运营专员",
+          "time_verbatim": "2023.04 - 2026.07",
+          "complete_points_verbatim": [
+            "每周核对两家测试门店的排班表，将临时调班原因补入交接记录。",
+            "按活动清单检查价签和陈列物料，开店前与店长逐项确认。",
+            "整理会员反馈，将缺货咨询和售后请求分开登记，跟进后补写处理结果。"
+          ],
+          "logical_point_count": 3,
+          "groups": [
+            {
+              "heading_verbatim": "门店协同",
+              "point_numbers": [
+                1,
+                2
+              ]
+            },
+            {
+              "heading_verbatim": "会员服务",
+              "point_numbers": [
+                3
+              ]
+            }
+          ]
+        },
+        {
+          "name": "测试麦屿日用商行（虚构）",
+          "role": "销售助理",
+          "time_verbatim": "2020.07 - 2023.02",
+          "complete_points_verbatim": [
+            "向顾客说明商品规格和促销条件，遇到不确定的问题先向主管核实。",
+            "协助月末盘点，记录账面数量与实物数量的差异并提交复核。",
+            "按班次整理收银交接单，保留退款凭证和待办说明。"
+          ],
+          "logical_point_count": 3,
+          "groups": []
+        }
+      ],
+      "manual_review": [],
+      "interpretation": "门店活动执行属于任职职责，不另造技术项目；求职方向是意向。",
+      "logical_counts": {
+        "basic_info": 4,
+        "summary": 2,
+        "education": 1,
+        "certificates": 1,
+        "skills": 3,
+        "projects": [],
+        "work_experiences": [
+          3,
+          3
+        ]
+      }
+    },
+    "multi-experience.pdf": {
+      "case_type": "两页文字层；三个任职与一个志愿项目；自然栏目别名；跨页完整要点与同文异父经历",
+      "section_aliases": {
+        "个人资料": "basic_info",
+        "关于我": "summary",
+        "求学经历": "education",
+        "培训与资格": "certificates",
+        "能力清单": "skills",
+        "职业足迹": "work_experiences",
+        "志愿项目": "projects"
+      },
+      "basic_info_verbatim": [
+        "姓名：许见宁（虚构测试人物）",
+        "邮箱：xu.jianning@example.invalid",
+        "电话：TEST-PHONE-C（无效占位）",
+        "求职意向：服务交付协调（意向，非任职）"
+      ],
+      "summary_verbatim": [
+        "在服务协调、展务支持与档案协作场景中积累了测试用的虚构经历。",
+        "重视版本记录，遇到口头变更时先核实再更新共享清单。"
+      ],
+      "education_verbatim": [
+        "2015.09 - 2019.06 | 测试汀原学院（虚构） | 公共事业管理 | 本科"
+      ],
+      "certificates_verbatim": [
+        "2020.11 | 档案整理基础培训合格证（虚构测试证书）"
+      ],
+      "skills_verbatim": [
+        "文档协作：使用表格维护任务清单，记录日期、负责人和处理状态。",
+        "现场协调：核对物料、安排交接顺序，清楚复述变更事项。"
+      ],
+      "project_entries": [
+        {
+          "name": "社区旧物交换日",
+          "role": "现场联络志愿者",
+          "time_verbatim": "2022.05 - 2022.06",
+          "complete_points_verbatim": [
+            "和志愿者确认摊位分区，把临时调整写入现场示意图。",
+            "在服务台说明登记流程，遇到物品归属争议时请负责人协调。",
+            "活动结束后整理意见卡，向组织小组交付未解决问题清单。"
+          ],
+          "logical_point_count": 4,
+          "groups": [],
+          "description_verbatim": "项目说明：一次社区志愿活动，利用休息日参加，不属于任职经历。"
+        }
+      ],
+      "work_entries": [
+        {
+          "name": "测试澄页服务中心（虚构）",
+          "role": "交付协调员",
+          "time_verbatim": "2024.02 - 2026.08",
+          "complete_points_verbatim": [
+            "把每周服务需求登记到共享清单，标出需要负责人确认的截止日期。",
+            "整理交接清单，逐项核对责任人与完成时间。",
+            "汇总月度回访记录，保留顾客原话，并把未解决问题移交下一班次。"
+          ],
+          "logical_point_count": 3,
+          "groups": []
+        },
+        {
+          "name": "测试朔舟会展事务所（虚构）",
+          "role": "展务支持专员",
+          "time_verbatim": "2021.07 - 2023.12",
+          "complete_points_verbatim": [
+            "维护展商入场资料清单，缺项时注明补交日期，不替展商填写未知内容。",
+            "会前收集场地方、展商和志愿者的需求，将进场时段、物料位置及联络方式整理成一份现场手册，并在彩排后逐条核对变更，保留旧版本以便查明调整原因。",
+            "活动结束后登记物料归还情况，将损坏和遗失分别列入复盘记录。"
+          ],
+          "logical_point_count": 3,
+          "groups": [
+            {
+              "heading_verbatim": "展前准备",
+              "point_numbers": [
+                1,
+                2
+              ]
+            },
+            {
+              "heading_verbatim": "撤场复盘",
+              "point_numbers": [
+                3
+              ]
+            }
+          ]
+        },
+        {
+          "name": "测试苇岸档案协作室（虚构）",
+          "role": "档案助理",
+          "time_verbatim": "2019.07 - 2021.05",
+          "complete_points_verbatim": [
+            "按原始目录核对纸质档案盒编号，对无法辨认的标签单独标记。",
+            "整理交接清单，逐项核对责任人与完成时间。",
+            "协助借阅登记，归还时核对页数和附件，将差异交给管理人员处理。"
+          ],
+          "logical_point_count": 3,
+          "groups": []
+        }
+      ],
+      "cross_page_point": {
+        "parent_company": "测试朔舟会展事务所（虚构）",
+        "parent_position": "展务支持专员",
+        "point_number": 2,
+        "logical_count": 1,
+        "full_text_verbatim": "会前收集场地方、展商和志愿者的需求，将进场时段、物料位置及联络方式整理成一份现场手册，并在彩排后逐条核对变更，保留旧版本以便查明调整原因。",
+        "page_1_text_verbatim": "会前收集场地方、展商和志愿者的需求，将进场时段、物料位置及联络方式整理成一份现场手册，",
+        "page_2_text_verbatim": "并在彩排后逐条核对变更，保留旧版本以便查明调整原因。",
+        "continuation_has_new_bullet": false
+      },
+      "repeated_text_occurrences": [
+        {
+          "occurrence_in_document": 1,
+          "text_verbatim": "整理交接清单，逐项核对责任人与完成时间。",
+          "parent_company": "测试澄页服务中心（虚构）",
+          "point_number": 2,
+          "page": 1
+        },
+        {
+          "occurrence_in_document": 2,
+          "text_verbatim": "整理交接清单，逐项核对责任人与完成时间。",
+          "parent_company": "测试苇岸档案协作室（虚构）",
+          "point_number": 2,
+          "page": 2
+        }
+      ],
+      "manual_review": [
+        {
+          "text_verbatim": "个人兴趣：纸艺与步行，暂无可展示的获奖记录。",
+          "reason": "兴趣属于产品栏目外内容；不得转换为获奖或证书事实。"
+        }
+      ],
+      "logical_counts": {
+        "basic_info": 4,
+        "summary": 2,
+        "education": 1,
+        "certificates": 1,
+        "skills": 2,
+        "projects": [
+          4
+        ],
+        "work_experiences": [
+          3,
+          3,
+          3
+        ]
+      }
+    }
+  }
+}

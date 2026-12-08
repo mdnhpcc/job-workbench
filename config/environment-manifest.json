@@ -1,0 +1,137 @@
+{
+  "schema": "job-workbench-environment-v1",
+  "platform": {
+    "os": "windows",
+    "architecture": "x86_64",
+    "powershell": "7.6.6"
+  },
+  "uv": {
+    "version": "0.12.16",
+    "path": "work/environment/uv/uv.exe",
+    "executable_sha256": "76de4c65c174ec178119a58ed63bf350bd5d0e20d25b3130502d58dbb13fa8ea",
+    "source_asset": "uv-x86_64-pc-windows-msvc.zip",
+    "source_asset_sha256": "f730454bf09019754e5e5abd71a8aa18683cb739cba0d9c720bac2e7c901160f",
+    "authenticity": "downloaded SHA256 recorded; no upstream signature verified"
+  },
+  "python": {
+    "version": "3.13.15",
+    "build": "cpython-3.13.15-windows-x86_64-none",
+    "base_path": "work/environment/python/cpython-3.13.15-windows-x86_64-none/python.exe",
+    "base_executable_sha256": "d7d8f0813d9d4002839b775ed13fc7eb57a756bdcb102e85ab61537003ef8616",
+    "venv_path": "work/environment/venv/Scripts/python.exe",
+    "venv_executable_sha256": "4af1e9a77f500eb4f93307fd33d13b7f99a8c4895450c8fdd47e949cb06783c2",
+    "sqlite_version": "3.53.1",
+    "sqlite_source_id": "2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9",
+    "python_build_standalone_release": "20260901",
+    "source_asset": "cpython-3.13.15+20260901-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+    "source_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.13.15%2B20260901-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+    "source_asset_sha256": "63d263ab0162f34a241a56dc5b283c22d6e131f5516117e6a921350c69ba7d4f",
+    "source_asset_bytes": 21936514,
+    "source": "uv-managed astral-sh/python-build-standalone asset",
+    "authenticity": "approved archive rehashed against the pinned official GitHub release SHA256; installed critical binaries matched the archive",
+    "build_marker_path": "work/environment/python/cpython-3.13.15-windows-x86_64-none/BUILD",
+    "build_marker": "20260901",
+    "build_marker_sha256": "1061e114e628d6bbc3211b89fd2b7a3cdb10fefb8fe89d2023a03105e65f5f07",
+    "python3_dll_sha256": "37ae078bdf7dfca3ebeab179aac3e8342027a51b4039c22300db6a4ba4cf8ab3",
+    "python313_dll_sha256": "3458eada81e0e0d0ea76cdfc6185a69abfc345b7821dec92ad05960c5c8229fe"
+  },
+  "node": {
+    "version": "24.21.0",
+    "npm_version": "11.19.0",
+    "path": "work/environment/node/node-v24.21.0-win-x64/node.exe",
+    "executable_sha256": "ba4e6d110e8c1592a1ecd390f6b05f3da124b13871a5be62b341a07a853c6c32",
+    "source_asset": "node-v24.21.0-win-x64.zip",
+    "source_asset_sha256": "158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541"
+  },
+  "playwright": {
+    "version": "1.63.0",
+    "chromium_version": "153.0.8010.12",
+    "chromium_revision": "1243",
+    "executable_path": "work/environment/browsers/chromium-1243/chrome-win64/chrome.exe",
+    "executable_sha256": "9b07943f834485b43c9d54caea2951c78715f9f07070a80ab6658465ebd3e711",
+    "browser_family": [
+      "chromium",
+      "chromium-headless-shell",
+      "ffmpeg",
+      "winldd"
+    ]
+  },
+  "poppler": {
+    "version": "26.09.0",
+    "reported": "pdfinfo version 26.09.0",
+    "pdfinfo_path": "work/environment/poppler/poppler-26.09.0/Library/bin/pdfinfo.exe",
+    "pdfinfo_sha256": "0824a83354a331469be7d0c2ab3691af46bef6ed89799cbdc5fb532dc4886c72",
+    "pdftoppm_path": "work/environment/poppler/poppler-26.09.0/Library/bin/pdftoppm.exe",
+    "pdftoppm_sha256": "0c7853d56bc7a0679417b2f84d58608c1c381c4ec712b07c8e4e29d36582f67e",
+    "pdftotext_path": "work/environment/poppler/poppler-26.09.0/Library/bin/pdftotext.exe",
+    "pdftotext_sha256": "eedb0417a5a70eae7901151cb1a8902d7890187c4bd0535ca54e2c3924584db5",
+    "source_asset": "Release-26.09.0-0.zip",
+    "source_asset_sha256": "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0",
+    "packaging": "oschwartz10612 Windows build of Poppler"
+  },
+  "fonts": [
+    {
+      "name": "Noto Sans CJK SC Regular",
+      "version": "2.004",
+      "path": "work/environment/fonts/NotoSansCJKsc-Regular.otf",
+      "sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+      "license": "SIL Open Font License 1.1"
+    },
+    {
+      "name": "Noto Sans CJK SC Bold",
+      "version": "2.004",
+      "path": "work/environment/fonts/NotoSansCJKsc-Bold.otf",
+      "sha256": "b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a",
+      "license": "SIL Open Font License 1.1"
+    }
+  ],
+  "font_source": {
+    "source_asset": "08_NotoSansCJKsc.zip",
+    "source_asset_sha256": "a927e56f53bd6c3b920bc139c0b94aa36c7d9ad0cf009b159437a1a003581140",
+    "authenticity": "GitHub release URL and post-download SHA256 recorded; no upstream signature verified"
+  },
+  "locks": {
+    "pyproject_sha256": "4598d14226e8395a613d26572d4ea67dc71fbf75d72e18b352ac10ea007f3a36",
+    "uv_lock_sha256": "998496bc9363765d274bd856c620ed9db741e827eb809dacf4196ee2c277fd08",
+    "package_json_sha256": "2e54d7f07a00e05219b9692677a10077823388a4c2812689162e860aa48f51f8",
+    "package_lock_sha256": "2ce18352a18ee6aac1338f5ee738dded20712cea08b4e0e317c57a6d913e499b"
+  },
+  "render": {
+    "page": "A4",
+    "width_mm": 210,
+    "height_mm": 297,
+    "tolerance_mm": 1,
+    "body_font_px": 12.6,
+    "minimum_body_font_px": 12,
+    "maximum_pages": 2,
+    "pixel_identical_after_font_change": false
+  },
+  "pdf_parser": {
+    "name": "pdfminer.six",
+    "version": "20260107",
+    "wheel": "pdfminer_six-20260107-py3-none-any.whl",
+    "wheel_bytes": 6592252,
+    "wheel_sha256": "366585ba97e80dffa8f00cebe303d2f381884d8637af4ce422f1df3ef38111a9",
+    "source": "https://pypi.org/project/pdfminer.six/20260107/",
+    "license": "MIT"
+  },
+  "image_decoder": {
+    "name": "Pillow",
+    "version": "13.0.0",
+    "wheel": "pillow-13.0.0-cp313-cp313-win_amd64.whl",
+    "wheel_bytes": 7284777,
+    "wheel_sha256": "9dda0788a9932776a75d8bcc020076edc308ce2508b51f6739a45e3158b3fc42",
+    "source": "https://pypi.org/project/pillow/13.0.0/",
+    "license": "MIT-CMU"
+  },
+  "pdf_test_writer": {
+    "name": "pypdf",
+    "version": "7.3.0",
+    "scope": "dev/test only",
+    "wheel": "pypdf-7.3.0-py3-none-any.whl",
+    "wheel_bytes": 436212,
+    "wheel_sha256": "bbd889459bc177355eac656becfcfc17ea80f8e6f89d988326c9da360c1cd6eb",
+    "source": "https://pypi.org/project/pypdf/7.3.0/",
+    "license": "BSD-3-Clause"
+  }
+}

@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+frontend/node_modules/
+frontend/dist/
+
+# Codex / local agent runtime
+.agents/
+.worktrees/
+.superpowers/
+
+# Runtime data
+work/
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated outputs
+outputs/*
+!outputs/.gitkeep
+!outputs/reports/
+outputs/reports/*
+!outputs/reports/.gitkeep
+!outputs/resumes/
+outputs/resumes/*
+!outputs/resumes/.gitkeep
+
+# Logs
+*.log
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

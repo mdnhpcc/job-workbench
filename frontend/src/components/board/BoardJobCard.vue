@@ -1,0 +1,508 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { ElAlert, ElButton, ElCheckbox, ElPopconfirm, ElTag } from 'element-plus'
+import type { BoardStatus } from '../../api/reviews'
+import type { HrReplyItem } from '../../api/monitoring'
+import type { BoardItem } from '../../types/reviews'
+import type { Followup, FollowupAction } from '../../types/sending'
+import { earlyExitTypeLabel, formatDateTime } from '../../utils/labels'
+import type { WorkspaceTab } from './JobWorkspaceDrawer.vue'
+import {
+  BOARD_STATUS_LABELS,
+  FOLLOWUP_ACTIONS_BY_STATUS,
+  followupActionLabel,
+  formatScoreBreakdown,
+  openBossChat,
+  openExternalJob,
+  safeExternalJobUrl,
+} from './boardHelpers'
+
+const props = defineProps<{
+  item: BoardItem & { followup: Followup }
+  status: BoardStatus
+  threshold: number
+  focused: boolean
+  selected: boolean
+  approved: boolean
+  sendDisabled?: boolean
+  changingFollowup: boolean
+  blacklisting: boolean
+  hrReplies: HrReplyItem[]
+}>()
+
+const emit = defineEmits<{
+  toggle: [jobId: number, checked: boolean]
+  'toggle-approval': [item: BoardItem & { followup: Followup }, checked: boolean]
+  'open-review-detail': [reviewItemId: number]
+  'open-workspace': [item: BoardItem & { followup: Followup }, tab: WorkspaceTab]
+  'open-note': [item: BoardItem & { followup: Followup }]
+  'change-status': [jobId: number, action: FollowupAction, versionSeq: number]
+  'blacklist-company': [item: BoardItem & { followup: Followup }]
+}>()
+
+const hasReadyGreeting = computed(() =>
+  Boolean(
+    props.item.latest_greeting &&
+    props.item.latest_greeting.review_status === 'ready' &&
+    props.item.latest_greeting.text.trim(),
+  ),
+)
+
+const approvalDisabled = computed(() => !hasReadyGreeting.value || Boolean(props.sendDisabled))
+
+const approvalDisabledTitle = computed(() => {
+  if (!hasReadyGreeting.value) return '请先生成并确认招呼语'
+  if (props.sendDisabled) return '发送适配器已禁用'
+  return undefined
+})
+</script>
+
+<template>
+  <article
+    :id="`board-job-${item.job_id}`"
+    :class="['job-card', { 'is-focused': focused }]"
+  >
+    <div class="job-top">
+      <div class="job-top-main">
+        <div
+          v-if="status === 'pending_contact' && item.review.decision_type !== 'early_exit'"
+          class="card-select-row"
+        >
+          <el-checkbox
+            :model-value="selected"
+            @change="value => emit('toggle', item.job_id, Boolean(value))"
+          >
+            加入批量定制名单
+          </el-checkbox>
+          <span :title="approvalDisabledTitle" class="batch-approval-wrap">
+            <el-checkbox
+              :model-value="approved"
+              :disabled="approvalDisabled"
+              :title="approvalDisabledTitle"
+              @change="value => emit('toggle-approval', item, Boolean(value))"
+            >
+              加入批量招呼发送名单
+            </el-checkbox>
+          </span>
+        </div>
+        <h2>{{ item.title }}</h2>
+        <p class="job-meta tabular-nums">{{ item.company }} · 岗位 #{{ item.job_id }}</p>
+        <div class="job-tags">
+          <el-tag v-if="item.review.decision_type === 'early_exit'" type="warning">已早退</el-tag>
+          <el-tag v-else type="success">{{ BOARD_STATUS_LABELS[item.followup.status] }}</el-tag>
+          <el-tag v-if="approved" type="primary">已加入批量发送</el-tag>
+          <el-tag v-if="item.send_type" type="info">
+            {{ item.send_type === 'image_text' ? '图片与文字已发送' : '仅文字已发送' }}
+          </el-tag>
+          <el-tag v-if="item.has_updates" type="warning">有更新可应用</el-tag>
+          <el-tag v-if="item.latest_failure" type="danger">
+            最近重筛失败：{{ item.latest_failure }}
+          </el-tag>
+        </div>
+      </div>
+      <div class="job-top-right">
+        <div
+          v-if="item.review.decision_type === 'early_exit' || item.projection.final_score === null"
+          class="score score-early tabular-nums"
+        >
+          <b>—</b>
+          <span>已早退</span>
+        </div>
+        <div v-else class="score tabular-nums">
+          <b>{{ item.projection.final_score }}</b>
+          <span>{{ formatScoreBreakdown(item.projection.base_score, item.projection.total_adjustment) }}</span>
+        </div>
+        <div class="card-side-actions" role="group" aria-label="岗位快捷入口">
+          <el-button class="side-action-btn" type="primary" plain @click="emit('open-review-detail', item.review_item_id)">
+            精筛详情
+          </el-button>
+          <el-button
+            class="side-action-btn"
+            :disabled="!safeExternalJobUrl(item.detail_url)"
+            @click="openExternalJob(item.detail_url)"
+          >
+            原岗位页面
+          </el-button>
+        </div>
+      </div>
+    </div>
+
+    <template v-if="item.review.decision_type === 'early_exit'">
+      <p class="reason">
+        <b>{{ earlyExitTypeLabel(item.review.early_exit_type ?? '') }}：</b>{{ item.review.early_exit_reason }}
+      </p>
+      <div class="early-exit-actions" role="group" aria-label="早退岗位操作">
+        <el-button size="small" @click="emit('open-note', item)">
+          {{ item.note?.content ? '编辑备注' : '备注' }}
+        </el-button>
+        <el-popconfirm
+          confirm-button-text="确认拉黑"
+          cancel-button-text="取消"
+          title="加入公司黑名单后，该公司将在采集、精筛和看板中全部隐藏（可在设置中移出恢复），确认拉黑？"
+          @confirm="emit('blacklist-company', item)"
+        >
+          <template #reference>
+            <el-button
+              size="small"
+              type="danger"
+              plain
+              :loading="blacklisting"
+            >
+              拉黑该公司
+            </el-button>
+          </template>
+        </el-popconfirm>
+      </div>
+    </template>
+
+    <template v-else>
+      <div
+        v-for="reply in hrReplies"
+        :key="`reply-${reply.job_id}`"
+        class="hr-reply-strip"
+      >
+        <div class="hr-reply-main">
+          <el-tag v-if="reply.unread_count > 0" type="danger" size="small">未读 {{ reply.unread_count }}</el-tag>
+          <span class="hr-reply-text">
+            HR 最新回复（{{ reply.hr_name || 'HR' }} · {{ reply.time_text || formatDateTime(reply.detected_at) }}）：{{ reply.latest_message }}
+          </span>
+        </div>
+        <el-button
+          size="small"
+          type="primary"
+          plain
+          @click="openBossChat()"
+        >
+          打开 BOSS 聊天
+        </el-button>
+      </div>
+      <el-alert
+        v-if="item.followup.status !== 'hidden' && item.projection.base_score !== null && item.projection.base_score < threshold"
+        type="warning"
+        :closable="false"
+        :title="`当前模型匹配分 ${item.projection.base_score} 低于门槛 ${threshold}`"
+        class="card-warning-alert"
+      />
+      <el-alert
+        v-if="item.followup.status !== 'hidden' && item.projection.excluded_by_bottom_line"
+        type="error"
+        :closable="false"
+        title="命中硬性底线，请核对精筛依据"
+        class="card-warning-alert"
+      />
+      <p v-if="item.review.role_summary" class="role-summary">
+        <b>核心主责：</b>{{ item.review.role_summary }}
+      </p>
+      <p
+        v-if="status === 'pending_contact' && hasReadyGreeting && item.latest_greeting"
+        class="greeting-preview"
+      >
+        <b>招呼语：</b>{{ item.latest_greeting.text }}
+      </p>
+      <p class="reason">{{ item.review.primary_reason }}</p>
+      <div class="followup" role="group" aria-label="岗位操作">
+        <el-button
+          v-for="action in FOLLOWUP_ACTIONS_BY_STATUS[item.followup.status]"
+          :key="action"
+          size="small"
+          :disabled="changingFollowup"
+          @click="emit('change-status', item.job_id, action, item.followup.version_seq)"
+        >
+          {{ followupActionLabel(item.followup.status, action) }}
+        </el-button>
+        <el-button
+          size="small"
+          type="primary"
+          plain
+          @click="emit('open-workspace', item, 'materials')"
+        >
+          定制简历与招呼语
+        </el-button>
+        <el-button
+          size="small"
+          type="primary"
+          plain
+          @click="emit('open-workspace', item, 'approval')"
+        >
+          审核并确认发送
+        </el-button>
+        <el-button
+          size="small"
+          @click="emit('open-workspace', item, 'interview')"
+        >
+          模拟面试
+        </el-button>
+        <el-button size="small" @click="emit('open-note', item)">
+          {{ item.note?.content ? '编辑备注' : '备注' }}
+        </el-button>
+        <el-popconfirm
+          confirm-button-text="确认拉黑"
+          cancel-button-text="取消"
+          title="加入公司黑名单后，该公司将在采集、精筛和看板中全部隐藏（可在设置中移出恢复），确认拉黑？"
+          @confirm="emit('blacklist-company', item)"
+        >
+          <template #reference>
+            <el-button
+              size="small"
+              type="danger"
+              plain
+              :loading="blacklisting"
+            >
+              拉黑该公司
+            </el-button>
+          </template>
+        </el-popconfirm>
+        <span v-if="item.followup.status_updated_at" class="tabular-nums">
+          更新于 {{ formatDateTime(item.followup.status_updated_at) }}
+        </span>
+      </div>
+    </template>
+
+    <div v-if="item.note?.content" class="job-note-strip">
+      <span class="job-note-text"><b>备注：</b>{{ item.note.content }}</span>
+      <span v-if="item.note.updated_at" class="job-note-time tabular-nums">
+        {{ formatDateTime(item.note.updated_at) }}
+      </span>
+    </div>
+  </article>
+</template>
+
+<style scoped>
+.job-card {
+  padding: 20px 22px;
+  background: #ffffff;
+  border: 1px solid #e6ebf2;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.job-card.is-focused {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgb(37 99 235 / 12%);
+}
+
+.job-card p {
+  color: #475569;
+}
+
+.job-meta {
+  margin: 4px 0 8px;
+  color: #64748b !important;
+  font-size: 13px;
+}
+
+.job-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.job-top,
+.followup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.job-top {
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.job-top-main {
+  flex: 1;
+  min-width: 280px;
+}
+
+.card-select-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.batch-approval-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.job-top h2 {
+  margin: 6px 0 4px;
+  font-size: 18px;
+  color: #17233d;
+}
+
+.job-top-right {
+  display: grid;
+  gap: 10px;
+  justify-items: stretch;
+  flex-shrink: 0;
+  min-width: 212px;
+}
+
+.card-side-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(98px, 1fr));
+  gap: 8px;
+}
+
+.card-side-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.side-action-btn {
+  height: 40px;
+  padding: 0 14px;
+  font-weight: 500;
+}
+
+.score {
+  display: grid;
+  text-align: center;
+  padding: 10px 18px;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  border-radius: 10px;
+}
+
+.score b {
+  font-size: 28px;
+  color: #2563eb;
+}
+
+.score span {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.score-early {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.score-early b {
+  color: #b45309;
+}
+
+.hr-reply-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+  padding: 10px 14px;
+  background: linear-gradient(90deg, #eff6ff 0%, #fffbeb 100%);
+  border: 1px solid #bfdbfe;
+  border-left: 4px solid #2563eb;
+  border-radius: 8px;
+}
+
+.hr-reply-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.hr-reply-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: #1e3a5f;
+  line-height: 1.5;
+}
+
+.card-warning-alert {
+  margin-top: 10px;
+}
+
+.role-summary {
+  margin: 10px 0 4px;
+  color: #1e293b !important;
+  line-height: 1.55;
+}
+
+.greeting-preview {
+  margin: 6px 0 4px;
+  padding: 8px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #2563eb;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #1e293b !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reason {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.followup {
+  justify-content: flex-start;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.followup :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.followup > span {
+  margin-left: auto;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.early-exit-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.early-exit-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.job-note-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 7px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #64748b;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #334155;
+}
+
+.job-note-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.job-note-time {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: #64748b;
+}
+</style>

@@ -1,0 +1,1 @@
+"""Collection connector adapters."""
