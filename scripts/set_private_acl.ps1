@@ -30,20 +30,49 @@ try {
     if (-not $UserSid) { Fail 'current Windows SID is unavailable' }
     $SystemSid = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
     $Allow = [System.Security.AccessControl.AccessControlType]::Allow
-    $AclOutput = & icacls.exe $Target /inheritance:r /grant:r "*$($UserSid.Value):(OI)(CI)F" "*$($SystemSid.Value):(OI)(CI)F" 2>&1
-    if ($LASTEXITCODE -ne 0) { Fail ($AclOutput -join ' ') }
+    $AccessSection = [System.Security.AccessControl.AccessControlSections]::Access
+    $DirInfo = $null
     if ($PSVersionTable.PSVersion.Major -lt 6) {
+        $Acl = [System.IO.Directory]::GetAccessControl($Target, $AccessSection)
+    } else {
+        $DirInfo = [System.IO.DirectoryInfo]::new($Target)
+        $Acl = [System.IO.FileSystemAclExtensions]::GetAccessControl($DirInfo, $AccessSection)
+    }
+    $Acl.SetAccessRuleProtection($true, $false)
+    foreach ($Existing in @($Acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+        $Acl.PurgeAccessRules($Existing.IdentityReference)
+    }
+    $FullControl = [System.Security.AccessControl.FileSystemRights]::FullControl
+    $Inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $Propagation = [System.Security.AccessControl.PropagationFlags]::None
+    $Acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($UserSid, $FullControl, $Inheritance, $Propagation, $Allow))
+    $AllowedSids = @($UserSid.Value)
+    if ($UserSid.Value -ne $SystemSid.Value) {
+        $Acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($SystemSid, $FullControl, $Inheritance, $Propagation, $Allow))
+        $AllowedSids += $SystemSid.Value
+    }
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        [System.IO.Directory]::SetAccessControl($Target, $Acl)
         $Actual = [System.IO.Directory]::GetAccessControl($Target)
     } else {
-        $Actual = Get-Acl -LiteralPath $Target
+        [System.IO.FileSystemAclExtensions]::SetAccessControl($DirInfo, $Acl)
+        $Actual = [System.IO.FileSystemAclExtensions]::GetAccessControl($DirInfo)
     }
     if (-not $Actual.AreAccessRulesProtected) { Fail 'inheritance remains enabled' }
-    $AllowedSids = @($UserSid.Value, $SystemSid.Value)
     $Rules = @($Actual.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
-    if ($Rules.Count -ne 2) { Fail 'unexpected ACL entry count' }
+    if ($Rules.Count -ne $AllowedSids.Count) {
+        Fail "unexpected ACL entry count ($($Rules.Count) vs $($AllowedSids.Count))"
+    }
+    $SeenSids = @{}
     foreach ($Rule in $Rules) {
-        if ($Rule.AccessControlType -ne $Allow -or $Rule.IdentityReference.Value -notin $AllowedSids -or ($Rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl) {
+        if ($Rule.AccessControlType -ne $Allow -or $Rule.IdentityReference.Value -notin $AllowedSids -or ($Rule.FileSystemRights -band $FullControl) -ne $FullControl) {
             Fail 'unexpected ACL entry'
+        }
+        $SeenSids[$Rule.IdentityReference.Value] = $true
+    }
+    foreach ($ExpectedSid in $AllowedSids) {
+        if (-not $SeenSids.ContainsKey($ExpectedSid)) {
+            Fail "missing expected ACL entry for $ExpectedSid"
         }
     }
     Write-Output "private-acl-ok sid=$($UserSid.Value) entries=$($Rules.Count)"
