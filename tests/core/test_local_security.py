@@ -3,6 +3,15 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from backend.app import app, security
+from backend.local_security import LocalSecurityMiddleware
+
+
+def _clear_key_rate_limit() -> None:
+    layer = getattr(app, "middleware_stack", None)
+    while layer is not None:
+        if isinstance(layer, LocalSecurityMiddleware):
+            layer.key_attempts.clear()
+        layer = getattr(layer, "app", None)
 
 
 def test_host_origin_content_type_and_token_are_enforced():
@@ -46,8 +55,12 @@ def test_host_origin_content_type_and_token_are_enforced():
 def test_key_rate_limit_is_stable_and_does_not_echo_input():
     secret = "sk-rate-limit-secret-9999"
     headers = {"x-session-token": security.session_token, "origin": "http://testserver"}
-    with TestClient(app, base_url="http://testserver") as client:
-        responses = [client.put("/api/settings/api-key", json={"api_key": ""}, headers=headers) for _ in range(11)]
-    assert responses[-1].status_code == 429
-    assert responses[-1].json()["error"]["code"] == "RATE_LIMITED"
-    assert secret not in "".join(response.text for response in responses)
+    _clear_key_rate_limit()
+    try:
+        with TestClient(app, base_url="http://testserver") as client:
+            responses = [client.put("/api/settings/api-key", json={"api_key": ""}, headers=headers) for _ in range(11)]
+        assert responses[-1].status_code == 429
+        assert responses[-1].json()["error"]["code"] == "RATE_LIMITED"
+        assert secret not in "".join(response.text for response in responses)
+    finally:
+        _clear_key_rate_limit()
