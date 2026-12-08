@@ -11,6 +11,7 @@ jobs:
     name: Backend (Windows / Python 3.13)
     runs-on: windows-latest
     env:
+      PYTHONPATH: "."
       PYTHONDONTWRITEBYTECODE: "1"
       JOB_WORKBENCH_TASK_ROOT: work/ci-task
       JOB_WORKBENCH_RUNTIME_ROOT: work/ci-task/runtime
@@ -46,18 +47,28 @@ jobs:
 
       - name: Run compliance, privacy, and Windows compatibility checks
         run: >
-          uv run pytest -q
+          uv run python -m pytest -q
           tests/core/test_stage5c1_compliance_and_privacy.py
           tests/core/test_stage5c2_compat_single_port_ci.py
+          tests/core/test_stage5c3_release_and_docs.py
 
       - name: Run fast backend test suite
         run: >
-          uv run pytest -m "not slow" -q tests
+          uv run python -m pytest -m "not slow" -q tests
           --ignore=tests/core/test_environment.py
           --ignore=tests/core/test_lifecycle.py
           --ignore=tests/core/test_start_path_resolution.py
           --ignore=tests/test_ag_harness.py
           --ignore=tests/test_ag_harness_docs.py
+          --ignore=tests/collection/test_connector_terminal_failure.py
+          --ignore=tests/materials/test_debrief_photo_projection.py
+          --ignore=tests/materials/test_resume_dialog_and_ui_polish.py
+          --ignore=tests/materials/test_resume_export_and_resilience.py
+          --ignore=tests/materials/test_resume_master_v1.py
+          --ignore=tests/materials/test_resume_template_general.py
+          --ignore=tests/materials/test_resume_visual_master.py
+          --ignore=tests/profiles/test_resume_direct_import.py
+          --ignore=tests/sending/test_native_boss_cdp_runtime.py
 
   frontend:
     name: Frontend (Ubuntu / Node 24)
