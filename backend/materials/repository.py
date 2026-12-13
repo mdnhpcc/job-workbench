@@ -277,7 +277,7 @@ class MaterialRepository:
         raw = canonical_json(frozen)
         request_id = _id("material")
         created = now_text()
-        layout_raw = canonical_json(layout or {"font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 11})
+        layout_raw = canonical_json(layout or {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11})
         resume_status = "skipped" if request_kind == "greeting" else "pending"
         greeting_status = "skipped" if request_kind == "resume" else "pending"
         return {

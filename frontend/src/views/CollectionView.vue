@@ -33,10 +33,10 @@ import { collectionStatusLabel, collectionStopReasonLabel } from '../utils/label
 
 const search = ref<SearchSnapshot>({
   filter_version: 2,
-  keywords: ['Python'],
-  cities: ['广州'],
+  keywords: [],
+  cities: [],
   salary_band: null,
-  accepted_types: ['full_time'],
+  accepted_types: [],
   experience: [],
   education: [],
   company_size: [],

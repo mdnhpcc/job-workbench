@@ -2,17 +2,19 @@
 param(
     [string]$OutputPath = '',
     [switch]$IncludePortableRuntime,
-    [string]$LicenseAuditRoot = ''
+    [string]$LicenseAuditRoot = '',
+    [string]$SourceRoot = '',
+    [string]$RulesPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 
-function Resolve-TargetPath([string]$RawPath) {
+function Resolve-TargetPath([string]$RawPath, [string]$BaseDir) {
     if ([System.IO.Path]::IsPathRooted($RawPath)) {
         return [System.IO.Path]::GetFullPath($RawPath)
     }
-    return [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot $RawPath))
+    return [System.IO.Path]::GetFullPath((Join-Path $BaseDir $RawPath))
 }
 
 function Get-RelativeSubPath([string]$BaseDir, [string]$TargetPath) {
@@ -40,64 +42,84 @@ function Write-Utf8NoBom([string]$TargetPath, [string]$Text) {
     [System.IO.File]::WriteAllText($TargetPath, $Text, $Utf8NoBom)
 }
 
-function Test-ExcludedRelativePath([string]$RelUnix) {
-    $Norm = $RelUnix.TrimStart('/').Replace('\', '/')
+function Load-ExportRules([string]$FilePath) {
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        throw "PUBLIC_EXPORT_RULES_MISSING: missing rules file at $FilePath"
+    }
+    $RawJson = [System.IO.File]::ReadAllText($FilePath, [System.Text.Encoding]::UTF8)
+    return ($RawJson | ConvertFrom-Json)
+}
+
+function Test-StrippedByRules([string]$RepoRelUnix, $Rules) {
+    $Norm = $RepoRelUnix.TrimStart('/').Replace('\', '/')
     if (-not $Norm) { return $false }
-    $Segments = $Norm -split '/'
-    foreach ($Seg in $Segments) {
-        if ($Seg -in @('__pycache__', '.pytest_cache', 'node_modules', '.git')) {
+
+    foreach ($Exact in @($Rules.strip_exact_files)) {
+        if ($Norm.Equals(([string]$Exact).Replace('\', '/').TrimStart('/'), [System.StringComparison]::OrdinalIgnoreCase)) {
             return $true
         }
     }
-    $Leaf = $Segments[$Segments.Length - 1]
-    if ($Leaf -like '*.pyc' -or $Leaf -like '*.pyo' -or $Leaf -like '*.db' -or $Leaf -like '*.sqlite*' -or $Leaf -like '*.ttf' -or $Leaf -like '*.ttc') {
-        return $true
+    foreach ($Prefix in @($Rules.strip_prefixes)) {
+        $P = ([string]$Prefix).Replace('\', '/').Trim('/')
+        if ($Norm -eq $P -or $Norm.StartsWith($P + '/', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
     }
-    if ($Leaf -eq 'provider-api-key.json') {
-        return $true
+    $Segments = $Norm -split '/'
+    $Leaf = $Segments[$Segments.Length - 1]
+    foreach ($Glob in @($Rules.strip_globs)) {
+        $G = ([string]$Glob).Replace('\', '/').TrimStart('/')
+        $Wildcard = New-Object System.Management.Automation.WildcardPattern($G, [System.Management.Automation.WildcardOptions]::IgnoreCase)
+        if ($G.Contains('/')) {
+            if ($Wildcard.IsMatch($Norm)) { return $true }
+        } else {
+            if ($Wildcard.IsMatch($Leaf)) { return $true }
+        }
     }
     return $false
 }
 
-function Copy-FilteredTree([string]$SourceRoot, [string]$DestRoot, [string[]]$ExcludedRelPrefixes = @(), [string[]]$ExcludedExactRel = @(), [string[]]$ExcludedWildcards = @()) {
-    if (-not (Test-Path -LiteralPath $SourceRoot -PathType Container)) {
+function Test-ExcludedRelativePath([string]$RelUnix, [string]$RepoRelUnix, $Rules) {
+    $Norm = $RelUnix.TrimStart('/').Replace('\', '/')
+    if (-not $Norm) { return $false }
+    if (Test-StrippedByRules $RepoRelUnix $Rules) {
+        return $true
+    }
+    $Segments = $Norm -split '/'
+    $ExcludedDirs = @($Rules.release_zip.excluded_dir_names)
+    foreach ($Seg in $Segments) {
+        if ($ExcludedDirs -contains $Seg) {
+            return $true
+        }
+    }
+    $Leaf = $Segments[$Segments.Length - 1]
+    foreach ($Pattern in @($Rules.release_zip.excluded_file_globs)) {
+        if ($Leaf -like [string]$Pattern) {
+            return $true
+        }
+    }
+    foreach ($ExactName in @($Rules.release_zip.excluded_exact_names)) {
+        if ($Leaf.Equals([string]$ExactName, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Copy-FilteredTree([string]$SourceDir, [string]$DestDir, [string]$RepoPrefixUnix, $Rules) {
+    if (-not (Test-Path -LiteralPath $SourceDir -PathType Container)) {
         return
     }
-    Ensure-Directory $DestRoot
-    $Items = Get-ChildItem -LiteralPath $SourceRoot -Recurse -Force
+    Ensure-Directory $DestDir
+    $Items = Get-ChildItem -LiteralPath $SourceDir -Recurse -Force
     foreach ($Item in $Items) {
-        $Rel = Get-RelativeSubPath $SourceRoot $Item.FullName
+        $Rel = Get-RelativeSubPath $SourceDir $Item.FullName
         if ($null -eq $Rel -or $Rel -eq '.') { continue }
         $RelUnix = $Rel.Replace('\', '/')
-        if (Test-ExcludedRelativePath $RelUnix) { continue }
+        $RepoRelUnix = if ($RepoPrefixUnix) { "$RepoPrefixUnix/$RelUnix" } else { $RelUnix }
+        if (Test-ExcludedRelativePath $RelUnix $RepoRelUnix $Rules) { continue }
 
-        $Skip = $false
-        foreach ($Prefix in $ExcludedRelPrefixes) {
-            $P = $Prefix.TrimEnd('/').Replace('\', '/')
-            if ($RelUnix -eq $P -or $RelUnix.StartsWith($P + '/', [System.StringComparison]::OrdinalIgnoreCase)) {
-                $Skip = $true
-                break
-            }
-        }
-        if ($Skip) { continue }
-
-        foreach ($Exact in $ExcludedExactRel) {
-            if ($RelUnix.Equals($Exact.Replace('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) {
-                $Skip = $true
-                break
-            }
-        }
-        if ($Skip) { continue }
-
-        foreach ($Pattern in $ExcludedWildcards) {
-            if ($Item.Name -like $Pattern) {
-                $Skip = $true
-                break
-            }
-        }
-        if ($Skip) { continue }
-
-        $Target = Join-Path $DestRoot $Rel
+        $Target = Join-Path $DestDir $Rel
         if ($Item.PSIsContainer) {
             Ensure-Directory $Target
         } else {
@@ -107,22 +129,30 @@ function Copy-FilteredTree([string]$SourceRoot, [string]$DestRoot, [string[]]$Ex
     }
 }
 
-function Copy-FileItem([string]$RelPath, [string]$StagingRoot) {
-    $Src = Join-Path $ProjectRoot $RelPath
+function Copy-FileItem([string]$RelPath, [string]$BaseRoot, [string]$StagingRoot, $Rules) {
+    $RelUnix = $RelPath.Replace('\', '/').TrimStart('/')
+    if (Test-StrippedByRules $RelUnix $Rules) {
+        return
+    }
+    $Src = Join-Path $BaseRoot ($RelUnix.Replace('/', '\'))
     if (-not (Test-Path -LiteralPath $Src -PathType Leaf)) {
         return
     }
-    $Dst = Join-Path $StagingRoot $RelPath
+    $Dst = Join-Path $StagingRoot ($RelUnix.Replace('/', '\'))
     Ensure-Directory (Split-Path -Parent $Dst)
     Copy-Item -LiteralPath $Src -Destination $Dst -Force
 }
 
-function Sanitize-ReadmeForRelease([string]$RawReadme) {
-    $Lines = $RawReadme -split "`r?`n", -1
+function Sanitize-ReadmeForRelease([string]$RawReadme, $Rules) {
+    $StartRegex = [string]$Rules.readme_sanitization.strip_block_start_regex
+    $EndRegex = [string]$Rules.readme_sanitization.strip_block_end_regex
+    $LineRegexes = @($Rules.readme_sanitization.strip_line_regexes)
+
+    $Lines = [regex]::Split($RawReadme, '\r?\n')
     $Kept = New-Object System.Collections.Generic.List[string]
     $SkipBlock = $false
     foreach ($Line in $Lines) {
-        if ($Line -match '<!--\s*release-strip-start\s*-->') {
+        if ($StartRegex -and ($Line -match $StartRegex)) {
             $SkipBlock = $true
             while ($Kept.Count -gt 0 -and ([string]::IsNullOrWhiteSpace($Kept[$Kept.Count - 1]) -or $Kept[$Kept.Count - 1] -match '^\s*##\s+')) {
                 $WasHeading = $Kept[$Kept.Count - 1] -match '^\s*##\s+'
@@ -132,12 +162,19 @@ function Sanitize-ReadmeForRelease([string]$RawReadme) {
             continue
         }
         if ($SkipBlock) {
-            if ($Line -match '<!--\s*release-strip-end\s*-->') {
+            if ($EndRegex -and ($Line -match $EndRegex)) {
                 $SkipBlock = $false
             }
             continue
         }
-        if ($Line -match 'AGENTS\.md') {
+        $StripLine = $false
+        foreach ($Pat in $LineRegexes) {
+            if ($Pat -and ($Line -match [string]$Pat)) {
+                $StripLine = $true
+                break
+            }
+        }
+        if ($StripLine) {
             while ($Kept.Count -gt 0 -and [string]::IsNullOrWhiteSpace($Kept[$Kept.Count - 1])) {
                 $Kept.RemoveAt($Kept.Count - 1)
             }
@@ -151,7 +188,58 @@ function Sanitize-ReadmeForRelease([string]$RawReadme) {
     while ($Kept.Count -gt 0 -and [string]::IsNullOrWhiteSpace($Kept[$Kept.Count - 1])) {
         $Kept.RemoveAt($Kept.Count - 1)
     }
-    return (($Kept.ToArray()) -join "`n") + "`n"
+    $SanitizedBody = ($Kept.ToArray()) -join "`n"
+    if ($Kept.Count -eq 0 -or [string]::IsNullOrWhiteSpace($SanitizedBody)) {
+        throw 'README_SANITIZATION_EMPTY: 清洗后的 README.md 内容为空，已中止打包'
+    }
+    if ([regex]::IsMatch($RawReadme, '(?m)^\s*#\s+\S') -and (-not [regex]::IsMatch($SanitizedBody, '(?m)^\s*#\s+\S'))) {
+        throw 'README_SANITIZATION_EMPTY: 清洗后的 README.md 丢失主标题，已中止打包'
+    }
+    return $SanitizedBody + "`n"
+}
+
+function Assert-DesensitizedTree([string]$TreeRoot, $Rules) {
+    $SkipExts = @($Rules.desensitization_scan.skip_extensions | ForEach-Object { ([string]$_).ToLowerInvariant() })
+    $Placeholders = @($Rules.desensitization_scan.allowed_placeholders | ForEach-Object { ([string]$_).ToLowerInvariant() })
+    $PatternEntries = @($Rules.desensitization_scan.patterns.PSObject.Properties)
+
+    $Files = Get-ChildItem -LiteralPath $TreeRoot -Recurse -File -Force
+    foreach ($File in $Files) {
+        $Rel = Get-RelativeSubPath $TreeRoot $File.FullName
+        if ($null -eq $Rel -or $Rel -eq '.') { continue }
+        $RelUnix = $Rel.Replace('\', '/')
+        if ($RelUnix.StartsWith('work/environment/', [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        $Ext = [System.IO.Path]::GetExtension($File.Name).ToLowerInvariant()
+        if ($SkipExts -contains $Ext) {
+            continue
+        }
+        $Bytes = [System.IO.File]::ReadAllBytes($File.FullName)
+        $ProbeLen = [Math]::Min($Bytes.Length, 4096)
+        if ($ProbeLen -gt 0 -and [Array]::IndexOf($Bytes, [byte]0, 0, $ProbeLen) -ge 0) {
+            continue
+        }
+        $Text = [System.Text.Encoding]::UTF8.GetString($Bytes)
+        foreach ($Prop in $PatternEntries) {
+            $PatName = [string]$Prop.Name
+            $PatExpr = [string]$Prop.Value
+            $Matches = [regex]::Matches($Text, $PatExpr)
+            foreach ($M in $Matches) {
+                $LowerVal = $M.Value.ToLowerInvariant()
+                $IsPlaceholder = $false
+                foreach ($Ph in $Placeholders) {
+                    if ($LowerVal.Contains($Ph)) {
+                        $IsPlaceholder = $true
+                        break
+                    }
+                }
+                if (-not $IsPlaceholder) {
+                    throw "DESENSITIZATION_VIOLATION: $RelUnix ($PatName)"
+                }
+            }
+        }
+    }
 }
 
 function Assert-PortableLicenseNotices([string]$NoticeRoot) {
@@ -196,14 +284,18 @@ function Assert-PortableLicenseNotices([string]$NoticeRoot) {
     }
 }
 
+$ResolvedSourceRoot = if ([string]::IsNullOrWhiteSpace($SourceRoot)) { $ProjectRoot } else { Resolve-TargetPath $SourceRoot $ProjectRoot }
+$ResolvedRulesPath = if ([string]::IsNullOrWhiteSpace($RulesPath)) { Join-Path $ResolvedSourceRoot 'config\public_export_rules.json' } else { Resolve-TargetPath $RulesPath $ProjectRoot }
+$Rules = Load-ExportRules $ResolvedRulesPath
+
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $ResolvedOutput = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'work\release\job-workbench-win64-release.zip'))
 } else {
-    $ResolvedOutput = Resolve-TargetPath $OutputPath
+    $ResolvedOutput = Resolve-TargetPath $OutputPath $ProjectRoot
 }
 
 if ($IncludePortableRuntime) {
-    $NoticeRoot = if ([string]::IsNullOrWhiteSpace($LicenseAuditRoot)) { $ProjectRoot } else { Resolve-TargetPath $LicenseAuditRoot }
+    $NoticeRoot = if ([string]::IsNullOrWhiteSpace($LicenseAuditRoot)) { $ResolvedSourceRoot } else { Resolve-TargetPath $LicenseAuditRoot $ProjectRoot }
     Assert-PortableLicenseNotices $NoticeRoot
 }
 
@@ -214,50 +306,37 @@ $StagingRoot = Join-Path $ReleaseTempParent ('staging-' + [guid]::NewGuid().ToSt
 try {
     Ensure-Directory $StagingRoot
 
-    foreach ($RootFile in @('LICENSE', 'pyproject.toml', 'uv.lock', '.gitignore', '.gitattributes', '.python-version', '启动工作台.bat')) {
-        Copy-FileItem $RootFile $StagingRoot
+    foreach ($RootFile in @($Rules.release_zip.root_files)) {
+        Copy-FileItem ([string]$RootFile) $ResolvedSourceRoot $StagingRoot $Rules
     }
 
-    $ReadmeSrc = Join-Path $ProjectRoot 'README.md'
+    $ReadmeSrc = Join-Path $ResolvedSourceRoot 'README.md'
     if (Test-Path -LiteralPath $ReadmeSrc -PathType Leaf) {
         $RawReadme = [System.IO.File]::ReadAllText($ReadmeSrc, [System.Text.Encoding]::UTF8)
-        $Sanitized = Sanitize-ReadmeForRelease $RawReadme
+        $Sanitized = Sanitize-ReadmeForRelease $RawReadme $Rules
         Write-Utf8NoBom (Join-Path $StagingRoot 'README.md') $Sanitized
     }
 
-    Copy-FilteredTree (Join-Path $ProjectRoot 'backend') (Join-Path $StagingRoot 'backend')
-    Copy-FilteredTree (Join-Path $ProjectRoot 'templates') (Join-Path $StagingRoot 'templates')
-    Copy-FilteredTree (Join-Path $ProjectRoot 'docs') (Join-Path $StagingRoot 'docs') -ExcludedRelPrefixes @('harness', 'archive')
-    Copy-FilteredTree (Join-Path $ProjectRoot 'scripts') (Join-Path $StagingRoot 'scripts') -ExcludedExactRel @('ag_harness.py')
-    Copy-FilteredTree (Join-Path $ProjectRoot 'tests') (Join-Path $StagingRoot 'tests') -ExcludedWildcards @('test_ag_harness*.py')
-    Copy-FileItem 'config\environment-manifest.json' $StagingRoot
+    foreach ($TreeRel in @($Rules.release_zip.include_trees)) {
+        $TreeUnix = ([string]$TreeRel).Replace('\', '/').Trim('/')
+        $TreeWin = $TreeUnix.Replace('/', '\')
+        Copy-FilteredTree (Join-Path $ResolvedSourceRoot $TreeWin) (Join-Path $StagingRoot $TreeWin) $TreeUnix $Rules
+    }
 
-    Copy-FilteredTree (Join-Path $ProjectRoot 'frontend\dist') (Join-Path $StagingRoot 'frontend\dist')
-    Copy-FilteredTree (Join-Path $ProjectRoot 'frontend\src') (Join-Path $StagingRoot 'frontend\src')
-    Copy-FilteredTree (Join-Path $ProjectRoot 'frontend\test-support') (Join-Path $StagingRoot 'frontend\test-support')
-    foreach ($FrontendFile in @(
-        'frontend\index.html',
-        'frontend\package.json',
-        'frontend\package-lock.json',
-        'frontend\tsconfig.json',
-        'frontend\vite.config.mjs',
-        'frontend\vitest.config.mjs',
-        'frontend\eslint.config.mjs',
-        'frontend\.prettierrc.json',
-        'frontend\.prettierignore',
-        'frontend\.npmrc'
-    )) {
-        Copy-FileItem $FrontendFile $StagingRoot
+    foreach ($RelFile in @($Rules.release_zip.include_files)) {
+        Copy-FileItem ([string]$RelFile) $ResolvedSourceRoot $StagingRoot $Rules
     }
 
     if ($IncludePortableRuntime) {
         foreach ($EnvSub in @('python', 'venv', 'node', 'browsers', 'poppler', 'fonts', 'uv')) {
-            $EnvSrc = Join-Path $ProjectRoot ("work\environment\" + $EnvSub)
+            $EnvSrc = Join-Path $ResolvedSourceRoot ("work\environment\" + $EnvSub)
             if (Test-Path -LiteralPath $EnvSrc -PathType Container) {
-                Copy-FilteredTree $EnvSrc (Join-Path $StagingRoot ("work\environment\" + $EnvSub))
+                Copy-FilteredTree $EnvSrc (Join-Path $StagingRoot ("work\environment\" + $EnvSub)) ("work/environment/" + $EnvSub) $Rules
             }
         }
     }
+
+    Assert-DesensitizedTree $StagingRoot $Rules
 
     Ensure-Directory (Split-Path -Parent $ResolvedOutput)
     if (Test-Path -LiteralPath $ResolvedOutput) {

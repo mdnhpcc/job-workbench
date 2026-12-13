@@ -159,7 +159,7 @@ def test_overview_summary_empty_db_is_safe_and_readonly(tmp_path: Path, monkeypa
             "replied_jobs": 0,
             "pass_rate": 0.0,
             "reply_rate": 0.0,
-            "threshold": 75,
+            "threshold": 65,
             "status_counts": {key: 0 for key in BOARD_STATUS_KEYS},
         }
         assert data["boss_activity"]["sent_today"] == 0
@@ -297,7 +297,7 @@ def test_overview_summary_matches_board_counts_and_enriches_replies(tmp_path: Pa
     assert funnel["replied_jobs"] == 2
     assert funnel["pass_rate"] == round(7 / 9, 4)
     assert funnel["reply_rate"] == round(2 / 4, 4)
-    assert funnel["threshold"] == 75
+    assert funnel["threshold"] == 65
 
     # Exact parity with ReviewRepository.board() for every single BoardStatus
     for status_key in BOARD_STATUS_KEYS:

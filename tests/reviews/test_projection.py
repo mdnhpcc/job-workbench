@@ -106,7 +106,7 @@ def test_history_paginates_and_detail_preserves_frozen_input_and_completion_poli
     detail = repository.item_detail(first["items"][0]["id"])
     assert detail["frozen_input"]["schema_version"] == "job-fit-review-input-v2"
     assert detail["completion_policy"]["id"]
-    assert detail["completion_policy"]["threshold"] == 75
+    assert detail["completion_policy"]["threshold"] == 65
 
     assert repository.candidate_jobs(unscreened_only=True) == []
     screened = repository.candidate_jobs(unscreened_only=False)

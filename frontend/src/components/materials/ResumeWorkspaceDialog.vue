@@ -45,7 +45,7 @@ const emit = defineEmits<{
   'reorder': [order: SourceOrder]
 }>()
 
-const font = ref(12.6)
+const font = ref(12.0)
 const leading = ref(1.42)
 const margin = ref(11)
 const layoutMode = ref<'stacked' | 'side-by-side'>('stacked')

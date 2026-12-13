@@ -4,12 +4,12 @@ from typing import Any
 
 
 DEFAULT_POLICY = {
-    "threshold": 75,
+    "threshold": 65,
     "single_day_off_adjustment": -20,
     "double_day_off_adjustment": 0,
     "alternate_weekends_adjustment": 0,
     "full_insurance_housing_fund_adjustment": 0,
-    "bonus_preference_points": 0,
+    "bonus_preference_points": 2,
     "bonus_preference_cap": 10,
     "aggregation_version": "deterministic-sum-v2",
 }

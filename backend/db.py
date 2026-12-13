@@ -378,11 +378,11 @@ def _insert_default_policy(connection: sqlite3.Connection) -> None:
     payload = {
         "alternate_weekends_adjustment": 0,
         "bonus_preference_cap": 10,
-        "bonus_preference_points": 0,
+        "bonus_preference_points": 2,
         "double_day_off_adjustment": 0,
         "full_insurance_housing_fund_adjustment": 0,
         "single_day_off_adjustment": -20,
-        "threshold": 75,
+        "threshold": 65,
         "aggregation_version": "deterministic-sum-v2",
     }
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)

@@ -166,13 +166,13 @@ describe('material model configuration, workspace dialog, reflow controls, and P
   })
 
   it('detects active presets, active local reflow requests, and latest reflow failures accurately', () => {
-    expect(DEFAULT_LAYOUT).toEqual({ font_size_px: 12.6, line_height: 1.42, page_margin_mm: 11 })
-    expect(LAYOUT_PRESETS[0].layout).toEqual({ font_size_px: 12.6, line_height: 1.42, page_margin_mm: 11 })
+    expect(DEFAULT_LAYOUT).toEqual({ font_size_px: 12.0, line_height: 1.42, page_margin_mm: 11 })
+    expect(LAYOUT_PRESETS[0].layout).toEqual({ font_size_px: 12.0, line_height: 1.42, page_margin_mm: 11 })
     expect(LAYOUT_PRESETS[1].layout).toEqual({ font_size_px: 12.0, line_height: 1.32, page_margin_mm: 11 })
     expect(LAYOUT_PRESETS[2].layout).toEqual({ font_size_px: 13.4, line_height: 1.52, page_margin_mm: 16 })
-    expect(isLayoutPresetActive(LAYOUT_PRESETS[0], { font_size_px: 12.6, line_height: 1.42, page_margin_mm: 11 })).toBe(true)
-    expect(isLayoutPresetActive(LAYOUT_PRESETS[0], { font_size_px: 12.6, line_height: 1.42, page_margin_mm: 14 })).toBe(false)
-    expect(isLayoutPresetActive(LAYOUT_PRESETS[1], { font_size_px: 12.6, line_height: 1.42, page_margin_mm: 11 })).toBe(false)
+    expect(isLayoutPresetActive(LAYOUT_PRESETS[0], { font_size_px: 12.0, line_height: 1.42, page_margin_mm: 11 })).toBe(true)
+    expect(isLayoutPresetActive(LAYOUT_PRESETS[0], { font_size_px: 12.0, line_height: 1.42, page_margin_mm: 14 })).toBe(false)
+    expect(isLayoutPresetActive(LAYOUT_PRESETS[1], { font_size_px: 12.0, line_height: 1.42, page_margin_mm: 11 })).toBe(false)
     expect(isLayoutPresetActive(LAYOUT_PRESETS[1], { font_size_px: 12.0, line_height: 1.32, page_margin_mm: 11 })).toBe(true)
 
     const activeReflow = [{ mode: 'local_reflow', status: 'running', error_code: '' } as unknown as MaterialRequest]

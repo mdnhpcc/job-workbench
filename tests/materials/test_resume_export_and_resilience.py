@@ -182,21 +182,24 @@ def test_strip_parentheses_and_build_resume_export_filename():
 
 
 def test_default_11mm_margin_and_explicit_14mm_preservation(tmp_path: Path):
-    assert DEFAULT_LAYOUT == {"font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 11}
+    assert DEFAULT_LAYOUT == {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11}
+    assert ReflowRequest(resume_version_id="r1", expected_current_resume_id="r1").font_size_px == 12.0
     assert ReflowRequest(resume_version_id="r1", expected_current_resume_id="r1").page_margin_mm == 11
-    assert _clean_layout(None) == {"font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 11}
+    assert _clean_layout(None) == {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11}
 
     default_css = layout_css_vars({})
+    assert "--body-size:9.00pt" in default_css
     assert "--page-margin:11mm" in default_css
     assert "@page{margin:48.91pt 59.52pt 39.81pt}" in default_css
 
     explicit_14_css = layout_css_vars({"font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 14})
+    assert "--body-size:9.45pt" in explicit_14_css
     assert "--page-margin:14mm" in explicit_14_css
     assert "@page{margin:62.25pt 75.75pt 50.67pt}" in explicit_14_css
 
     _, repo = _setup_job(tmp_path)
     req = repo.create_request(1, None, "TEST ONLY", mode="fake")
-    assert req["layout"] == {"font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 11}
+    assert req["layout"] == {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11}
 
 
 def test_header_centered_tight_photo_spacing_with_and_without_photo():
@@ -292,7 +295,7 @@ def test_real_chromium_batch_k_11mm_photo_header_and_dynamic_export_headers(
     done = repo.request(req["id"])
     assert done["status"] == "completed", done["error_code"]
     resume = done["resume_versions"][-1]
-    assert resume["artifact"]["page_fit"]["applied_layout"] == {"font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 11}
+    assert resume["artifact"]["page_fit"]["applied_layout"] == {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11}
 
     rendered_html = service.download_path(resume["id"], "html").read_text(encoding="utf-8")
     assert "@page{margin:48.91pt 59.52pt 39.81pt}" in rendered_html

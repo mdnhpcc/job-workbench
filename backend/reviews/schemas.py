@@ -24,6 +24,6 @@ class SavePolicyRequest(StrictModel):
     double_day_off_adjustment: int = Field(ge=-10, le=10)
     alternate_weekends_adjustment: int = Field(ge=-10, le=10)
     full_insurance_housing_fund_adjustment: int = Field(ge=-10, le=10)
-    bonus_preference_points: int = Field(default=0, ge=0, le=10)
+    bonus_preference_points: int = Field(default=2, ge=0, le=10)
     bonus_preference_cap: int = Field(default=10, ge=0, le=20)
 

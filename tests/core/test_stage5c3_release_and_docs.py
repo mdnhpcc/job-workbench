@@ -161,6 +161,7 @@ def test_release_zip_hygiene_and_clean_extract_single_port_launch(tmp_path: Path
             "templates/resume_v1.html",
             "templates/resume_visual_master_v2.html",
             "config/environment-manifest.json",
+            "config/public_export_rules.json",
             *SCREENSHOT_FILES,
         ):
             assert required in names, f"Missing expected entry in Release ZIP: {required}"
@@ -176,9 +177,11 @@ def test_release_zip_hygiene_and_clean_extract_single_port_launch(tmp_path: Path
         forbidden_exact = {
             "AGENTS.md",
             "scripts/ag_harness.py",
+            "scripts/sync_public_release.ps1",
             "config/ag_harness_routing.json",
             "tests/test_ag_harness.py",
             "tests/test_ag_harness_docs.py",
+            "tests/test_ag_harness_public_sync.py",
         }
         for name in names:
             assert not name.startswith(forbidden_prefixes), f"Forbidden prefix in ZIP: {name}"
@@ -192,9 +195,56 @@ def test_release_zip_hygiene_and_clean_extract_single_port_launch(tmp_path: Path
         zip_readme = zf.read("README.md").decode("utf-8")
         assert "AGENTS.md" not in zip_readme
         assert "release-strip-start" not in zip_readme
+        assert "## 本地开发说明" not in zip_readme
+        assert "# 求职工作台（Job Workbench）" in zip_readme
+        assert "## 核心特性" in zip_readme
+        assert "## 常见问题（FAQ）" in zip_readme
+        assert len(zip_readme.splitlines()) >= 100
 
         extract_dir = tmp_path / "extracted"
         zf.extractall(extract_dir)
+
+    assert not (extract_dir / "work" / "environment").exists()
+
+    clean_launch_env = os.environ.copy()
+    for var_name in (
+        "PYTHONPATH",
+        "JOB_WORKBENCH_ADAPTER_MODE",
+        "JOB_WORKBENCH_TASK_ROOT",
+        "JOB_WORKBENCH_RUNTIME_ROOT",
+        "PLAYWRIGHT_BROWSERS_PATH",
+    ):
+        clean_launch_env.pop(var_name, None)
+    if not shutil.which("uv") and not shutil.which("python"):
+        clean_launch_env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + clean_launch_env.get("PATH", "")
+
+    clean_check = subprocess.run(
+        [
+            ps51,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(extract_dir / "scripts/launch_workbench.ps1"),
+            "-CheckOnly",
+        ],
+        cwd=extract_dir,
+        env=clean_launch_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20,
+        check=False,
+    )
+    assert clean_check.returncode == 0, f"stderr={clean_check.stderr}\nstdout={clean_check.stdout}"
+    clean_line = next((ln for ln in clean_check.stdout.splitlines() if "launch-check-ok " in ln), None)
+    assert clean_line is not None, f"Missing launch-check-ok in clean extract: {clean_check.stdout}"
+    clean_payload = json.loads(clean_line.split("launch-check-ok ", 1)[1])
+    assert clean_payload["status"] == "ok"
+    assert clean_payload["adapter_mode"] == "production"
+    assert clean_payload["python_kind"] != "bundled-venv"
+    assert Path(clean_payload["frontend_dist"]).resolve() == (extract_dir / "frontend" / "dist" / "index.html").resolve()
 
     task_root = extract_dir / "work" / "local-workbench"
     runtime_root = task_root / "runtime"
@@ -204,7 +254,7 @@ def test_release_zip_hygiene_and_clean_extract_single_port_launch(tmp_path: Path
     env = os.environ.copy()
     env["JOB_WORKBENCH_TASK_ROOT"] = str(task_root)
     env["JOB_WORKBENCH_RUNTIME_ROOT"] = str(runtime_root)
-    env["JOB_WORKBENCH_ADAPTER_MODE"] = "disabled"
+    env["JOB_WORKBENCH_ADAPTER_MODE"] = "production"
     env["PYTHONPATH"] = str(extract_dir)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
@@ -254,6 +304,48 @@ def test_release_zip_hygiene_and_clean_extract_single_port_launch(tmp_path: Path
             proc.wait(timeout=5)
 
 
+def test_release_zip_desensitization_guard_blocks_leaks(tmp_path: Path) -> None:
+    ps51 = _powershell51()
+    for label, bad_text in (
+        ("qq", "contact " + "123456789@" + "qq.com for help\n"),
+        ("winpath", "C:\\Users\\" + "AlicePersonal\\Documents\\secret.txt\n"),
+        ("apikey", "token = " + "sk-" + "liveSecretKeyValue1234567890abcdef\n"),
+    ):
+        src_root = tmp_path / f"src-{label}"
+        (src_root / "config").mkdir(parents=True)
+        (src_root / "docs").mkdir(parents=True)
+        shutil.copy2(ROOT / "config/public_export_rules.json", src_root / "config/public_export_rules.json")
+        shutil.copy2(ROOT / "LICENSE", src_root / "LICENSE")
+        (src_root / "README.md").write_text("# Clean\n", encoding="utf-8")
+        (src_root / "docs/leaky.md").write_text(bad_text, encoding="utf-8")
+
+        zip_out = tmp_path / f"leaky-{label}.zip"
+        res = subprocess.run(
+            [
+                ps51,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(ROOT / "scripts/build_release_zip.ps1"),
+                "-SourceRoot",
+                str(src_root),
+                "-OutputPath",
+                str(zip_out),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        assert res.returncode != 0
+        assert "DESENSITIZATION_VIOLATION" in (res.stderr + res.stdout)
+        assert not zip_out.exists()
+
+
 def test_portable_release_notice_guard_fails_closed_when_licenses_missing(tmp_path: Path) -> None:
     ps51 = _powershell51()
     incomplete_root = tmp_path / "incomplete-notices"
@@ -286,6 +378,82 @@ def test_portable_release_notice_guard_fails_closed_when_licenses_missing(tmp_pa
     assert res.returncode != 0
     assert "LICENSE_NOTICE_MISSING" in (res.stderr + res.stdout)
     assert not zip_out.exists()
+
+
+def test_release_zip_readme_sanitization_dual_engine_and_empty_guard(tmp_path: Path) -> None:
+    pwsh = shutil.which("pwsh") or shutil.which("pwsh.exe")
+    shells: list[str] = [_powershell51()]
+    if pwsh is not None:
+        shells.append(pwsh)
+
+    # 1. Verify real README.md body is preserved identically under PS 5.1 and pwsh 7
+    if pwsh is not None:
+        pwsh_zip = tmp_path / "job-workbench-pwsh7.zip"
+        pwsh_res = subprocess.run(
+            [
+                pwsh,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(ROOT / "scripts/build_release_zip.ps1"),
+                "-OutputPath",
+                str(pwsh_zip),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+        assert pwsh_res.returncode == 0, f"stderr={pwsh_res.stderr}\nstdout={pwsh_res.stdout}"
+        assert pwsh_zip.is_file()
+        with zipfile.ZipFile(pwsh_zip, "r") as zf:
+            pwsh_readme = zf.read("README.md").decode("utf-8")
+        assert "AGENTS.md" not in pwsh_readme
+        assert "release-strip-start" not in pwsh_readme
+        assert "## 本地开发说明" not in pwsh_readme
+        assert "# 求职工作台（Job Workbench）" in pwsh_readme
+        assert "## 核心特性" in pwsh_readme
+        assert "## 常见问题（FAQ）" in pwsh_readme
+        assert len(pwsh_readme.splitlines()) >= 100
+
+    # 2. Verify empty sanitized README aborts packaging without producing a ZIP
+    empty_src = tmp_path / "empty_readme_src"
+    (empty_src / "config").mkdir(parents=True)
+    shutil.copy2(ROOT / "config/public_export_rules.json", empty_src / "config/public_export_rules.json")
+    (empty_src / "README.md").write_text(
+        "## 本地开发说明\n\n<!-- release-strip-start -->\n仅内部 [AGENTS.md](AGENTS.md)\n<!-- release-strip-end -->\n",
+        encoding="utf-8",
+    )
+    for idx, shell_exe in enumerate(shells):
+        bad_zip = tmp_path / f"should-not-exist-{idx}.zip"
+        bad_res = subprocess.run(
+            [
+                shell_exe,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(ROOT / "scripts/build_release_zip.ps1"),
+                "-SourceRoot",
+                str(empty_src),
+                "-OutputPath",
+                str(bad_zip),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        assert bad_res.returncode != 0
+        assert "README_SANITIZATION_EMPTY" in (bad_res.stderr + bad_res.stdout)
+        assert not bad_zip.exists()
 
 
 def test_screenshots_readme_and_third_party_notices_are_valid_and_desensitized() -> None:

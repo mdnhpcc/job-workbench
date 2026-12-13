@@ -414,7 +414,8 @@ def test_boundary_6_expanded_welfare_and_downgrade_logging(tmp_path, caplog):
 
 
 def test_boundary_7_bonus_policy_defaults_cap_uncapped_and_overlap_warning():
-    assert DEFAULT_POLICY["bonus_preference_points"] == 0
+    assert DEFAULT_POLICY["threshold"] == 65
+    assert DEFAULT_POLICY["bonus_preference_points"] == 2
     assert DEFAULT_POLICY["bonus_preference_cap"] == 10
     assert DEFAULT_POLICY["aggregation_version"] == "deterministic-sum-v2"
 

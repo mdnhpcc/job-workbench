@@ -250,7 +250,7 @@ def estimate_resume_page_bounds(frozen: dict[str, Any]) -> dict[str, Any]:
 def _clean_layout(layout: dict[str, Any] | None) -> dict[str, Any]:
     raw = layout or {}
     return {
-        "font_size_px": round(float(raw.get("font_size_px", 12.6)), 1),
+        "font_size_px": round(float(raw.get("font_size_px", 12.0)), 1),
         "line_height": round(float(raw.get("line_height", 1.42)), 2),
         "page_margin_mm": int(raw.get("page_margin_mm", 11)),
     }

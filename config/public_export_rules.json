@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "public_git": {
+    "branch": "public-release",
+    "author_name": "mdnhpcc",
+    "author_email": "116580801+mdnhpcc@users.noreply.github.com",
+    "require_chinese_commit_message": true,
+    "forbid_auto_push": true
+  },
+  "strip_exact_files": [
+    "AGENTS.md",
+    "config/ag_harness_routing.json",
+    "scripts/ag_harness.py",
+    "scripts/sync_public_release.ps1",
+    "tests/test_ag_harness.py",
+    "tests/test_ag_harness_docs.py",
+    "tests/test_ag_harness_public_sync.py"
+  ],
+  "strip_prefixes": [
+    "docs/harness",
+    "docs/archive"
+  ],
+  "strip_globs": [
+    "tests/test_ag_harness*.py"
+  ],
+  "release_zip": {
+    "root_files": [
+      "LICENSE",
+      "pyproject.toml",
+      "uv.lock",
+      ".gitignore",
+      ".gitattributes",
+      ".python-version",
+      "启动工作台.bat"
+    ],
+    "include_trees": [
+      "backend",
+      "templates",
+      "docs",
+      "scripts",
+      "tests",
+      "frontend/dist",
+      "frontend/src",
+      "frontend/test-support"
+    ],
+    "include_files": [
+      "config/environment-manifest.json",
+      "config/public_export_rules.json",
+      "frontend/index.html",
+      "frontend/package.json",
+      "frontend/package-lock.json",
+      "frontend/tsconfig.json",
+      "frontend/vite.config.mjs",
+      "frontend/vitest.config.mjs",
+      "frontend/eslint.config.mjs",
+      "frontend/.prettierrc.json",
+      "frontend/.prettierignore",
+      "frontend/.npmrc"
+    ],
+    "excluded_dir_names": [
+      "__pycache__",
+      ".pytest_cache",
+      "node_modules",
+      ".git"
+    ],
+    "excluded_file_globs": [
+      "*.pyc",
+      "*.pyo",
+      "*.db",
+      "*.sqlite*",
+      "*.ttf",
+      "*.ttc"
+    ],
+    "excluded_exact_names": [
+      "provider-api-key.json"
+    ]
+  },
+  "readme_sanitization": {
+    "strip_block_start_regex": "<!--\\s*release-strip-start\\s*-->",
+    "strip_block_end_regex": "<!--\\s*release-strip-end\\s*-->",
+    "strip_line_regexes": [
+      "AGENTS\\.md"
+    ]
+  },
+  "desensitization_scan": {
+    "skip_extensions": [
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".gif",
+      ".ico",
+      ".webp",
+      ".woff",
+      ".woff2",
+      ".otf",
+      ".ttf",
+      ".ttc",
+      ".pdf",
+      ".zip",
+      ".exe",
+      ".dll",
+      ".pyd",
+      ".so",
+      ".node"
+    ],
+    "patterns": {
+      "windows_user_path": "[A-Za-z]:[/\\\\]Users[/\\\\][^/\\\\<>\"'\\s]+",
+      "macos_user_path": "(?<![A-Za-z0-9_])/Users/[A-Za-z0-9._-]+/",
+      "personal_qq_email": "(?i)\\b\\d{7,12}@qq\\.com\\b",
+      "api_secret_key": "\\bsk-(?!test-)[A-Za-z0-9_-]{20,}\\b"
+    },
+    "allowed_placeholders": [
+      "<user>",
+      "<username>",
+      "example",
+      "your-name",
+      "your_name",
+      "placeholder",
+      "public",
+      "default",
+      "runneradmin",
+      "sk-test-",
+      "sk-synthetic-",
+      "sk-acl-integration-",
+      "sk-rate-limit-",
+      "sk-topsecretapikey",
+      "sk-stage5a-",
+      "sk-conn-secret-",
+      "sk-override-secret-"
+    ]
+  }
+}

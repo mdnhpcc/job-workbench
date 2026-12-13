@@ -4,8 +4,8 @@ import { ElForm, ElFormItem, ElInput, ElSelect, ElOption } from 'element-plus'
 import type { SearchSnapshot, SearchOptions } from '../../types/collection'
 const props = defineProps<{cities: string[]; options: SearchOptions}>()
 const model = defineModel<SearchSnapshot>({ required: true })
-const keyword = computed({get:()=>model.value.keywords[0]||'',set:(value:string)=>{model.value={...model.value,keywords:[value]}}})
-const city = computed({get:()=>model.value.cities[0]||'',set:(value:string)=>{model.value={...model.value,cities:[value]}}})
+const keyword = computed({get:()=>model.value.keywords[0]||'',set:(value:string)=>{model.value={...model.value,keywords:value?[value]:[]}}})
+const city = computed({get:()=>model.value.cities[0]||'',set:(value:string)=>{model.value={...model.value,cities:value?[value]:[]}}})
 const cityQuery = ref('')
 const filterCities = (query: string) => { cityQuery.value = query.trim() }
 const onCitiesVisible = (visible: boolean) => { if (!visible) filterCities('') }
@@ -24,7 +24,7 @@ const salary = computed({get:()=>model.value.salary_band||'',set:(value:string)=
   <el-form class="search-grid" label-position="top">
     <el-form-item label="关键词"><el-input v-model="keyword" placeholder="输入一个关键词，可包含空格" /></el-form-item>
     <el-form-item label="城市">
-      <el-select v-model="city" filterable :filter-method="filterCities" @visible-change="onCitiesVisible">
+      <el-select v-model="city" filterable clearable placeholder="输入或选择城市" :filter-method="filterCities" @visible-change="onCitiesVisible">
         <el-option v-for="value in visibleCities" :key="value" :label="value" :value="value" />
       </el-select>
     </el-form-item>

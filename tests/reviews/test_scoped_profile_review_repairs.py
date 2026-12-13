@@ -129,7 +129,7 @@ def test_detail_http_projects_original_frozen_input_and_keeps_internal_history(t
     for internal in ("frozen_input", "input_sha256", "policy-", "bottom-line:", "fact_version_id", "source_sha256", "prompt_sha256"):
         assert internal not in response.text
     assert data["review"]["bottom_line_checks"][0]["rule"] == "不接受长期驻场"
-    assert data["completion_policy"]["threshold"] == 75
+    assert data["completion_policy"]["threshold"] == 65
     assert repository.item_detail(item)["frozen_input"] == frozen["frozen_input"]
 
 

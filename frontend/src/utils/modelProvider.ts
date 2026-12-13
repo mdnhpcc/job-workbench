@@ -6,7 +6,7 @@ export const DEFAULT_MODEL_PRESETS: readonly ModelProviderPreset[] = [
     label: 'DeepSeek（默认）',
     base_url: 'https://api.deepseek.com',
     default_model: 'deepseek-flash',
-    models: ['deepseek-flash', 'deepseek-chat', 'deepseek-reasoner'],
+    models: ['deepseek-flash', 'deepseek-v4-pro'],
     supports_deepseek_thinking: true,
   },
   {

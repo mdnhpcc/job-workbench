@@ -46,7 +46,7 @@ class RegenerateGreetingRequest(StrictModel):
 class ReflowRequest(StrictModel):
     resume_version_id: str = Field(min_length=1, max_length=100)
     expected_current_resume_id: str = Field(min_length=1, max_length=100)
-    font_size_px: float = Field(default=12.6, ge=11.0, le=15.0)
+    font_size_px: float = Field(default=12.0, ge=11.0, le=15.0)
     line_height: float = Field(default=1.42, ge=1.22, le=1.65)
     page_margin_mm: int = Field(default=11, ge=8, le=22)
 

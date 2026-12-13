@@ -10,13 +10,13 @@ export interface LayoutPreset {
 }
 
 export const DEFAULT_LAYOUT: MaterialLayout = {
-  font_size_px: 12.6,
+  font_size_px: 12.0,
   line_height: 1.42,
   page_margin_mm: 11,
 }
 
 export const LAYOUT_PRESETS: LayoutPreset[] = [
-  { name: '标准', layout: { font_size_px: 12.6, line_height: 1.42, page_margin_mm: 11 } },
+  { name: '标准', layout: { font_size_px: 12.0, line_height: 1.42, page_margin_mm: 11 } },
   { name: '紧凑', layout: { font_size_px: 12.0, line_height: 1.32, page_margin_mm: 11 } },
   { name: '舒展', layout: { font_size_px: 13.4, line_height: 1.52, page_margin_mm: 16 } },
 ]

@@ -96,8 +96,8 @@ def test_fresh_initialize_database_creates_exact_v11_schema_and_default_policy(t
         payload = json.loads(policy["payload_json"])
         assert payload["aggregation_version"] == "deterministic-sum-v2"
         assert payload["bonus_preference_cap"] == 10
-        assert payload["bonus_preference_points"] == 0
-        assert payload["threshold"] == 75
+        assert payload["bonus_preference_points"] == 2
+        assert payload["threshold"] == 65
 
 
 def test_v11_followup_constraints_and_transitions(tmp_path: Path) -> None:

@@ -8,12 +8,12 @@ const props = defineProps<{ state: PolicyState | null }>()
 const emit = defineEmits<{ (e: 'saved', value: PolicyState): void }>()
 
 const form = ref({
-  threshold: 75,
+  threshold: 65,
   single_day_off_adjustment: -20,
   double_day_off_adjustment: 0,
   alternate_weekends_adjustment: 0,
   full_insurance_housing_fund_adjustment: 0,
-  bonus_preference_points: 0,
+  bonus_preference_points: 2,
   bonus_preference_cap: 10,
 })
 const loading = ref(false)
@@ -28,7 +28,7 @@ watch(
       double_day_off_adjustment: value.double_day_off_adjustment,
       alternate_weekends_adjustment: value.alternate_weekends_adjustment,
       full_insurance_housing_fund_adjustment: value.full_insurance_housing_fund_adjustment,
-      bonus_preference_points: value.bonus_preference_points ?? 0,
+      bonus_preference_points: value.bonus_preference_points ?? 2,
       bonus_preference_cap: value.bonus_preference_cap ?? 10,
     }
   },

@@ -69,7 +69,7 @@ MAX_ITEM_ATTEMPTS = 3
 CONSECUTIVE_TRANSIENT_BREAK_THRESHOLD = 3
 DEFAULT_RETRY_BACKOFF_RANGE = (2.0, 3.0)
 
-DEFAULT_LAYOUT = {"font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 11}
+DEFAULT_LAYOUT = {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11}
 
 
 def _assert_verbatim_local(content: dict[str, Any], frozen: dict[str, Any], *, enforce_fixed: bool = True) -> None:

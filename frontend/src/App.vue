@@ -119,6 +119,25 @@ const currentSubtitle = computed(() => String(route.meta.subtitle ?? ''))
             <span>{{ item.meta?.title }}</span>
           </el-menu-item>
         </el-menu>
+        <a
+          class="github-star-card"
+          href="https://github.com/mdnhpcc/job-workbench"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <div class="github-star-head">
+            <span class="github-star-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor" class="github-star-icon">
+                <path
+                  d="M12 2.5l2.92 5.91 6.53.95-4.72 4.6 1.11 6.5L12 17.39 6.16 20.46l1.11-6.5-4.72-4.6 6.53-.95L12 2.5Z"
+                />
+              </svg>
+            </span>
+            <strong class="github-star-title">觉得好用？点个 Star</strong>
+          </div>
+          <p class="github-star-desc">开源免费，欢迎在 GitHub 点亮支持项目持续迭代</p>
+          <span class="github-star-cta">前往 GitHub 支持 →</span>
+        </a>
       </aside>
       <section class="workspace-shell">
         <header class="statusbar">

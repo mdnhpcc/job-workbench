@@ -223,7 +223,7 @@ def build_resume_markup(content: dict[str, Any]) -> str:
 
 
 def layout_css_vars(layout: dict[str, Any]) -> str:
-    font_px = float(layout.get("font_size_px", 12.6))
+    font_px = float(layout.get("font_size_px", 12.0))
     leading = float(layout.get("line_height", 1.42))
     margin_mm = int(layout.get("page_margin_mm", 11))
     if abs(font_px - 12.6) < 0.01 and abs(leading - 1.42) < 0.005 and margin_mm == 14:

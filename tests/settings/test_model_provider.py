@@ -62,6 +62,7 @@ def test_presets_order_and_lookup() -> None:
     assert deepseek is not None
     assert deepseek["base_url"] == "https://api.deepseek.com"
     assert deepseek["default_model"] == "deepseek-flash"
+    assert deepseek["models"] == ["deepseek-flash", "deepseek-v4-pro"]
     assert deepseek["supports_deepseek_thinking"] is True
     # Mutating returned copy must not affect module constants.
     deepseek["models"].append("mutated")
