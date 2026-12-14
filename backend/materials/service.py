@@ -1023,15 +1023,16 @@ class MaterialService:
         run_mode = "production" if self.mode == "production" else "fake"
         source_mode = "model" if self.mode == "production" else "fake"
         latest_fact_id, latest_pref_id = self.repository.latest_profile_version_ids()
-        profile_updated = (
-            (latest_fact_id is not None and str(latest_fact_id) != str(request.get("fact_version_id") or ""))
-            or (latest_pref_id is not None and str(latest_pref_id) != str(request.get("preference_version_id") or ""))
-        )
+        req_job_id = request.get("job_id")
+        req_fact_id = str(request.get("fact_version_id") or "")
+        req_pref_id = str(request.get("preference_version_id") or "")
+        fact_changed = bool(req_fact_id and latest_fact_id is not None and str(latest_fact_id) != req_fact_id)
+        pref_changed = bool(req_pref_id and latest_pref_id is not None and str(latest_pref_id) != req_pref_id)
+        profile_updated = req_job_id is not None and (fact_changed or pref_changed)
         if profile_updated:
-            pref_changed = latest_pref_id is not None and str(latest_pref_id) != str(request.get("preference_version_id") or "")
             greeting_pref_override = "" if pref_changed else str((request.get("frozen_input") or {}).get("greeting_preference") or "")
             fresh_request = self.repository.create_request(
-                int(request["job_id"]),
+                int(req_job_id),
                 None,
                 greeting_pref_override,
                 mode=run_mode,
