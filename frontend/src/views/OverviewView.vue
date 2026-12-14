@@ -6,6 +6,7 @@ import { getOverviewSummary, type OverviewSummary } from '../api/overview'
 import { BOSS_ACTIVITY_EVENT } from '../api/settings'
 import { openBossChat } from '../components/board/boardHelpers'
 import { formatDateTime } from '../utils/labels'
+import { useVisibilityPoll } from '../utils/visibilityPoll'
 
 const router = useRouter()
 const summary = ref<OverviewSummary | null>(null)
@@ -14,28 +15,33 @@ const error = ref('')
 
 let disposed = false
 
-async function load() {
-  loading.value = summary.value === null
-  error.value = ''
+async function load(silent = false) {
+  if (!silent) {
+    loading.value = summary.value === null
+    error.value = ''
+  }
   try {
     const data = await getOverviewSummary()
     if (!disposed) {
       summary.value = data
+      error.value = ''
     }
   } catch (err) {
-    if (!disposed) {
+    if (!disposed && (!silent || summary.value === null)) {
       error.value = err instanceof Error ? err.message : '总览数据读取失败'
     }
   } finally {
-    if (!disposed) {
+    if (!disposed && !silent) {
       loading.value = false
     }
   }
 }
 
 const handleActivityRefresh = () => {
-  void load()
+  void load(true)
 }
+
+useVisibilityPoll(() => load(true), 30_000)
 
 onMounted(() => {
   if (typeof window !== 'undefined') {

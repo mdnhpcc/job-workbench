@@ -143,10 +143,11 @@ export class NativeCDP {
       if (['Page.stopLoading','Target.closeTarget','Target.getTargetInfo'].includes(method)) this.diagnostic('cleanup_request', {id,method});
       const creating = method === 'Target.createTarget';
       if (creating) { this.creation = 'pending'; this.creationEnd = Date.now() + 5000; }
+      const maxTimeout = method === 'Page.navigate' ? 20000 : 6000;
       const timer = setTimeout(() => {
         if (!creating) this.pending.delete(id);
         reject(new NativeError('CDP_TIMEOUT'));
-      }, Math.max(1, Math.min(6000, timeout)));
+      }, Math.max(1, Math.min(maxTimeout, timeout)));
       const preciseCleanup = cleanup && ['Page.stopLoading','Target.closeTarget','Target.getTargetInfo'].includes(method);
       this.pending.set(id, {resolve, reject, timer, method, cleanup:preciseCleanup});
       try { this.ws.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})})); }

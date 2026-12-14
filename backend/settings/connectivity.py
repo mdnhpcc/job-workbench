@@ -32,7 +32,7 @@ from backend.settings.model_config import (
 
 
 DEFAULT_CHROME_CDP_URL = "http://127.0.0.1:9223"
-DEFAULT_DAILY_SEND_LIMIT = 100
+DEFAULT_DAILY_SEND_LIMIT = 150
 DEEPSEEK_MODELS_URL = "https://api.deepseek.com/models"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _MAX_PROBE_BYTES = 1024 * 1024
@@ -499,11 +499,11 @@ def default_sending_policy() -> dict[str, Any]:
             {"start": "09:00", "end": "12:00"},
             {"start": "14:00", "end": "18:00"},
         ],
-        "browse_min_seconds": 15,
-        "browse_max_seconds": 30,
-        "interval_min_seconds": 15,
-        "interval_mean_seconds": 25,
-        "interval_max_seconds": 35,
+        "browse_min_seconds": 8,
+        "browse_max_seconds": 15,
+        "interval_min_seconds": 10,
+        "interval_mean_seconds": 18,
+        "interval_max_seconds": 25,
         "daily_send_limit": DEFAULT_DAILY_SEND_LIMIT,
     }
 
@@ -626,8 +626,8 @@ def evaluate_send_window(policy: dict[str, Any], *, now: datetime | None = None)
 
 def sample_browse_dwell(policy: dict[str, Any], *, rng: random.Random | None = None) -> float:
     """Sample pre-contact job browsing dwell duration in seconds."""
-    lo = int(policy.get("browse_min_seconds", 15))
-    hi = int(policy.get("browse_max_seconds", 30))
+    lo = int(policy.get("browse_min_seconds", 8))
+    hi = int(policy.get("browse_max_seconds", 15))
     if hi <= 0:
         return 0.0
     lo = max(0, min(lo, hi))
@@ -637,9 +637,9 @@ def sample_browse_dwell(policy: dict[str, Any], *, rng: random.Random | None = N
 
 def sample_batch_interval(policy: dict[str, Any], *, rng: random.Random | None = None) -> float:
     """Sample Gaussian-distributed inter-task wait clamped within [min, max]."""
-    lo = int(policy.get("interval_min_seconds", 15))
-    mean = int(policy.get("interval_mean_seconds", 25))
-    hi = int(policy.get("interval_max_seconds", 35))
+    lo = int(policy.get("interval_min_seconds", 10))
+    mean = int(policy.get("interval_mean_seconds", 18))
+    hi = int(policy.get("interval_max_seconds", 25))
     generator = rng or random
     sigma = max((hi - lo) / 4.0, 1.0)
     raw = generator.gauss(mean, sigma)

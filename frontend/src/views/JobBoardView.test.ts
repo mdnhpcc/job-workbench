@@ -10,6 +10,7 @@ import boardSource from './JobBoardView.vue?raw'
 import boardToolbarSource from '../components/board/BoardToolbar.vue?raw'
 import boardJobCardSource from '../components/board/BoardJobCard.vue?raw'
 import boardHelpersSource from '../components/board/boardHelpers.ts?raw'
+import boardMonitorControllerSource from '../components/board/boardMonitorController.ts?raw'
 import {
   FOLLOWUP_ACTIONS_BY_STATUS,
   followupActionLabel,
@@ -150,19 +151,20 @@ describe('stage 4A Option A compact board cards, workspace drawer, and net-scree
   })
 
   it('displays compact send-window status strip and settings?tab=safety links beside confirmBatch and monitor refresh', () => {
-    expect(boardSource).toContain('getSendingPolicy')
+    expect(boardSource).toContain('createBoardMonitorController')
+    expect(boardMonitorControllerSource).toContain('getSendingPolicy')
     expect(boardToolbarSource).toContain('send-window-strip')
     expect(boardToolbarSource).toContain('sendWindowStatusText')
     expect(boardToolbarSource).toContain('<RouterLink to="/settings?tab=safety" class="policy-adjust-link">调整策略</RouterLink>')
     expect(boardHelpersSource).toContain('当前不在发送窗口，下一时段：')
 
-    expect(boardSource).toContain('getChatReplies')
-    expect(boardSource).toContain('scanChatReplies')
+    expect(boardMonitorControllerSource).toContain('getChatReplies')
+    expect(boardMonitorControllerSource).toContain('scanChatReplies')
     expect(boardToolbarSource).toContain('刷新 HR 回复')
     expect(boardToolbarSource).toContain('<RouterLink to="/settings?tab=safety" class="policy-adjust-link">调整监测</RouterLink>')
     expect(boardJobCardSource).toContain('hr-reply-strip')
     expect(boardJobCardSource).toContain('打开 BOSS 聊天')
-    expect(boardSource).toContain('monitorState?.safety_alert')
+    expect(boardSource).toContain('monitor.monitorState.value?.safety_alert')
     expect(boardSource).not.toContain('已阅')
     expect(boardJobCardSource).not.toContain('已阅')
     expect(boardToolbarSource).not.toContain('已阅')

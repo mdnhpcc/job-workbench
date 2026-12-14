@@ -139,8 +139,16 @@ const refresh = async (id: string, owner: number, force = false) => {
   try {
     const next = await collectionTask(id)
     if (owner === generation && number >= appliedNumber) {
+      const prev = task.value
+      const activityChanged =
+        prev !== null &&
+        (prev.progress?.list_used !== next.progress?.list_used ||
+          prev.progress?.detail_used !== next.progress?.detail_used ||
+          prev.counts?.qualified_new !== next.counts?.qualified_new ||
+          prev.counts?.qualified_updated !== next.counts?.qualified_updated)
       task.value = next
       appliedNumber = number
+      if (activityChanged) notifyBossActivityChanged()
     }
   } catch (e) {
     if (owner === generation) {

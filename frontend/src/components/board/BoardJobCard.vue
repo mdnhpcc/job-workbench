@@ -55,6 +55,12 @@ const approvalDisabledTitle = computed(() => {
   if (props.sendDisabled) return '发送适配器已禁用'
   return undefined
 })
+
+const jobMetaPrefix = computed(() =>
+  [props.item.company, props.item.city?.trim(), props.item.salary?.trim()]
+    .filter(Boolean)
+    .join(' · '),
+)
 </script>
 
 <template>
@@ -86,7 +92,7 @@ const approvalDisabledTitle = computed(() => {
           </span>
         </div>
         <h2>{{ item.title }}</h2>
-        <p class="job-meta tabular-nums">{{ item.company }} · 岗位 #{{ item.job_id }}</p>
+        <p class="job-meta tabular-nums">{{ jobMetaPrefix ? `${jobMetaPrefix} · ` : '' }}岗位 #{{ item.job_id }}</p>
         <div class="job-tags">
           <el-tag v-if="item.review.decision_type === 'early_exit'" type="warning">已早退</el-tag>
           <el-tag v-else type="success">{{ BOARD_STATUS_LABELS[item.followup.status] }}</el-tag>

@@ -88,6 +88,8 @@ export type BoardItem = {
   job_ref: string
   title: string
   company: string
+  city?: string
+  salary?: string
   availability: string
   detail_url?: string
   reviewed_at: string

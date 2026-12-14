@@ -112,17 +112,17 @@ def test_closed_job_never_recollected_even_when_refresh_due(tmp_path: Path) -> N
 
 
 def test_sending_policy_validation_store_window_and_sampling(tmp_path: Path) -> None:
-    assert DEFAULT_DAILY_SEND_LIMIT == 100
+    assert DEFAULT_DAILY_SEND_LIMIT == 150
     defaults = default_sending_policy()
     assert defaults == {
         "window_enabled": True,
         "send_windows": [{"start": "09:00", "end": "12:00"}, {"start": "14:00", "end": "18:00"}],
-        "browse_min_seconds": 15,
-        "browse_max_seconds": 30,
-        "interval_min_seconds": 15,
-        "interval_mean_seconds": 25,
-        "interval_max_seconds": 35,
-        "daily_send_limit": 100,
+        "browse_min_seconds": 8,
+        "browse_max_seconds": 15,
+        "interval_min_seconds": 10,
+        "interval_mean_seconds": 18,
+        "interval_max_seconds": 25,
+        "daily_send_limit": 150,
     }
 
     # Touching windows are valid and automatically sorted
@@ -180,9 +180,9 @@ def test_sending_policy_validation_store_window_and_sampling(tmp_path: Path) -> 
     assert sample_browse_dwell({**defaults, "browse_min_seconds": 0, "browse_max_seconds": 0}, rng=rng) == 0.0
     for _ in range(20):
         dwell = sample_browse_dwell(defaults, rng=rng)
-        assert 15.0 <= dwell <= 30.0
+        assert 8.0 <= dwell <= 15.0
         interval = sample_batch_interval(defaults, rng=rng)
-        assert 15.0 <= interval <= 35.0
+        assert 10.0 <= interval <= 25.0
 
 
 def test_clean_message_text_and_message_matches() -> None:
@@ -286,10 +286,10 @@ def test_sending_policy_routes_and_activity_sync(tmp_path: Path, monkeypatch: py
         initial = client.get("/api/settings/sending-policy")
         assert initial.status_code == 200
         body = initial.json()
-        assert body["daily_send_limit"] == 100
+        assert body["daily_send_limit"] == 150
         assert body["send_windows"] == [{"start": "09:00", "end": "12:00"}, {"start": "14:00", "end": "18:00"}]
         assert "window_status" in body
-        assert client.get("/api/settings/boss-activity/today").json()["sent_limit"] == 100
+        assert client.get("/api/settings/boss-activity/today").json()["sent_limit"] == 150
 
         bad_put = client.put(
             "/api/settings/sending-policy",
@@ -318,8 +318,8 @@ def test_sending_policy_routes_and_activity_sync(tmp_path: Path, monkeypatch: py
 
         reset = client.post("/api/settings/sending-policy/reset", headers=headers, json={})
         assert reset.status_code == 200
-        assert reset.json()["daily_send_limit"] == 100
-        assert client.get("/api/settings/boss-activity/today").json()["sent_limit"] == 100
+        assert reset.json()["daily_send_limit"] == 150
+        assert client.get("/api/settings/boss-activity/today").json()["sent_limit"] == 150
 
 
 def test_boss_connector_navigation_vs_subresource_allowlist_and_truncated_target_matches() -> None:

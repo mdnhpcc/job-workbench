@@ -119,12 +119,14 @@ def build_greeting_model_payload(
     }
     review_context = frozen.get("review_context") or {}
     conclusion = review_context.get("conclusion") if isinstance(review_context, dict) else None
-    if isinstance(conclusion, dict) and (conclusion.get("role_summary") or conclusion.get("primary_reason")):
+    versions = frozen.get("versions") if isinstance(frozen.get("versions"), dict) else {}
+    review_fact_id = str(review_context.get("fact_version_id") or "") if isinstance(review_context, dict) else ""
+    current_fact_id = str(versions.get("fact_version_id") or "")
+    review_matches_facts = (not review_fact_id) or (not current_fact_id) or (review_fact_id == current_fact_id)
+    role_summary = str(conclusion.get("role_summary") or "").strip() if isinstance(conclusion, dict) else ""
+    if review_matches_facts and role_summary:
         job_payload["screening_conclusion"] = {
-            "role_summary": str(conclusion.get("role_summary") or ""),
-            "scores": dict(conclusion.get("scores") or {}),
-            "base_score": conclusion.get("base_score"),
-            "primary_reason": str(conclusion.get("primary_reason") or ""),
+            "role_summary": role_summary,
         }
     model_payload: dict[str, Any] = {
         "candidate_facts": fact_entries,
@@ -373,9 +375,14 @@ def build_resume_model_payload(
     }
     review_context = frozen.get("review_context") or {}
     conclusion = review_context.get("conclusion") if isinstance(review_context, dict) else None
-    if isinstance(conclusion, dict) and (conclusion.get("role_summary") or conclusion.get("primary_reason")):
+    versions = frozen.get("versions") if isinstance(frozen.get("versions"), dict) else {}
+    review_fact_id = str(review_context.get("fact_version_id") or "") if isinstance(review_context, dict) else ""
+    current_fact_id = str(versions.get("fact_version_id") or "")
+    review_matches_facts = (not review_fact_id) or (not current_fact_id) or (review_fact_id == current_fact_id)
+    role_summary = str(conclusion.get("role_summary") or "").strip() if isinstance(conclusion, dict) else ""
+    if review_matches_facts and isinstance(conclusion, dict) and (role_summary or conclusion.get("primary_reason")):
         job_payload["screening_conclusion"] = {
-            "role_summary": str(conclusion.get("role_summary") or ""),
+            "role_summary": role_summary,
             "scores": dict(conclusion.get("scores") or {}),
             "base_score": conclusion.get("base_score"),
             "primary_reason": str(conclusion.get("primary_reason") or ""),

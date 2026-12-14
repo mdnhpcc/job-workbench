@@ -3,7 +3,9 @@ import type { BoardStatus, FollowupBoard } from '../../api/reviews'
 import type { ChatRepliesState, ChatScanSummary } from '../../api/monitoring'
 import type { JobNote, SendingPolicyResponse } from '../../api/settings'
 import type { ReviewItemDetail } from '../../types/reviews'
-import type { ApprovalItem, FollowupAction, FollowupStatus } from '../../types/sending'
+import type { MaterialRequest } from '../../types/materials'
+import type { ApprovalItem, BatchSummary, FollowupAction, FollowupStatus } from '../../types/sending'
+import type { BoardBatchProgressState } from './BoardBatchProgress.vue'
 import { formatDateTime } from '../../utils/labels'
 import { readSessionState, writeSessionState } from '../../utils/viewState'
 
@@ -295,6 +297,7 @@ export interface BoardViewState {
   status: BoardStatus
   search: string
   sort: string
+  page: number
   pageSize: number
 }
 
@@ -305,6 +308,7 @@ const DEFAULT_BOARD_STATE: BoardViewState = {
   status: 'pending_contact',
   search: '',
   sort: 'score',
+  page: 1,
   pageSize: 10,
 }
 
@@ -312,10 +316,14 @@ export function loadInitialBoardState(queryStatus: unknown): BoardViewState {
   const saved = readSessionState<Partial<BoardViewState>>(BOARD_STATE_KEY, DEFAULT_BOARD_STATE)
   const savedStatus = parseStatusQuery(saved?.status) ?? DEFAULT_BOARD_STATE.status
   const explicitStatus = parseStatusQuery(queryStatus)
+  const rawPage = Number(saved?.page)
+  const savedPage = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : DEFAULT_BOARD_STATE.page
+  const statusChangedByQuery = explicitStatus !== null && explicitStatus !== savedStatus
   return {
     status: explicitStatus ?? savedStatus,
     search: typeof saved?.search === 'string' ? saved.search : DEFAULT_BOARD_STATE.search,
     sort: typeof saved?.sort === 'string' && VALID_BOARD_SORTS.has(saved.sort) ? saved.sort : DEFAULT_BOARD_STATE.sort,
+    page: statusChangedByQuery ? 1 : savedPage,
     pageSize: typeof saved?.pageSize === 'number' && VALID_BOARD_PAGE_SIZES.has(saved.pageSize) ? saved.pageSize : DEFAULT_BOARD_STATE.pageSize,
   }
 }
@@ -366,4 +374,150 @@ export function syncApprovedWithBoard(
 
 export function saveBoardViewState(state: BoardViewState): void {
   writeSessionState<BoardViewState>(BOARD_STATE_KEY, state)
+}
+
+const TERMINAL_MATERIAL_STATUSES = new Set<MaterialRequest['status']>([
+  'completed',
+  'partial',
+  'failed',
+  'interrupted',
+])
+
+export function summarizeMaterialBatchProgress(
+  title: string,
+  requests: Pick<MaterialRequest, 'status'>[],
+  expectedTotal = requests.length,
+): { state: BoardBatchProgressState; done: boolean } {
+  const total = Math.max(expectedTotal, requests.length)
+  const completed = requests.filter(item => TERMINAL_MATERIAL_STATUSES.has(item.status)).length
+  const success = requests.filter(item => item.status === 'completed').length
+  const failed = requests.filter(
+    item => item.status === 'failed' || item.status === 'partial' || item.status === 'interrupted',
+  ).length
+  const done = total > 0 && completed >= total
+  const status: BoardBatchProgressState['status'] = !done
+    ? 'running'
+    : failed === 0
+      ? 'completed'
+      : success > 0
+        ? 'partial'
+        : 'failed'
+  const detail = !done
+    ? '后台生成中，完成后将自动刷新看板'
+    : failed === 0
+      ? '已自动刷新看板卡片，可直接勾选发送'
+      : '已自动刷新看板；失败岗位可在对应岗位的「定制简历与招呼语」中重试'
+  return {
+    done,
+    state: {
+      kind: 'material',
+      title,
+      status,
+      total,
+      completed,
+      success,
+      failed,
+      detail,
+    },
+  }
+}
+
+export function summarizeSendingBatchProgress(
+  summary: BatchSummary,
+  isRunning: boolean,
+): BoardBatchProgressState {
+  const total = summary.total
+  const success = summary.sent
+  const failed = summary.failed
+  const needsReview = summary.needs_review
+  const paused = summary.paused
+  const cancelled = summary.cancelled
+  const completed = Math.min(total, success + failed + needsReview + cancelled)
+  let status: BoardBatchProgressState['status']
+  if (isRunning) {
+    status = 'running'
+  } else if (paused > 0) {
+    status = 'paused'
+  } else if (failed === 0 && needsReview === 0 && cancelled === 0 && success >= total && total > 0) {
+    status = 'completed'
+  } else if (success > 0) {
+    status = 'partial'
+  } else {
+    status = 'failed'
+  }
+  const detail = isRunning
+    ? '按安全间隔依次发送中，完成后将自动刷新看板'
+    : paused > 0 || failed > 0 || needsReview > 0 || summary.interrupted > 0 || summary.pending > 0
+      ? '存在未完成或异常任务，可在页面底部「待处理发送任务」中继续或核对'
+      : '已全部发送完成并自动刷新看板'
+  return {
+    kind: 'sending',
+    title: '批量发送招呼语',
+    status,
+    total,
+    completed,
+    success,
+    failed,
+    needsReview,
+    paused,
+    cancelled,
+    detail,
+  }
+}
+
+export function evaluateAutoMonitorUpdate(
+  previousScanAt: string | null | undefined,
+  next: ChatRepliesState,
+): {
+  nextObservedScanAt: string | null
+  shouldRefreshBoard: boolean
+  notice: { type: 'success' | 'warning' | 'error'; title: string } | null | undefined
+} {
+  if (previousScanAt === undefined) {
+    return {
+      nextObservedScanAt: next.last_scan_at ?? null,
+      shouldRefreshBoard: false,
+      notice: undefined,
+    }
+  }
+  if (!next.last_scan_at || next.last_scan_at === previousScanAt) {
+    return {
+      nextObservedScanAt: previousScanAt,
+      shouldRefreshBoard: false,
+      notice: undefined,
+    }
+  }
+  if (next.last_scan_status === 'ok' && next.last_scan_summary) {
+    const formatted = formatScanNotice(next.last_scan_summary)
+    return {
+      nextObservedScanAt: next.last_scan_at,
+      shouldRefreshBoard: true,
+      notice: {
+        type: formatted.type,
+        title: `自动监测：${formatted.title}`,
+      },
+    }
+  }
+  if (next.last_scan_status === 'safety_stopped') {
+    return {
+      nextObservedScanAt: next.last_scan_at,
+      shouldRefreshBoard: false,
+      notice: null,
+    }
+  }
+  if (next.last_scan_status === 'error') {
+    return {
+      nextObservedScanAt: next.last_scan_at,
+      shouldRefreshBoard: false,
+      notice: {
+        type: 'error',
+        title: `自动监测异常：${next.last_error_message || '聊天回复扫描失败'}`,
+      },
+    }
+  }
+  return {
+    nextObservedScanAt: next.last_scan_at,
+    shouldRefreshBoard: true,
+    notice: undefined,
+  }
 }

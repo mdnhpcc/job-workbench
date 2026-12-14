@@ -78,3 +78,53 @@ def test_transport_failures_and_review_mapping():
         DeepSeekJSONProvider(lambda: "", lambda *_: pytest.fail("must not call transport")).invoke("s", "u")
     with pytest.raises(ModelProviderError, match="MODEL_TIMEOUT"):
         DeepSeekJSONProvider(lambda: "private-test-key", lambda *_: (_ for _ in ()).throw(URLError(TimeoutError()))).invoke("s", "u")
+
+
+def test_http_transport_reads_live_system_proxies_per_request(monkeypatch):
+    from urllib.request import ProxyHandler, Request
+    import backend.model_provider as mp
+
+    proxy_sequence = [
+        {"https": "http://127.0.0.1:7890"},
+        {},
+        {"https": "http://127.0.0.1:7891"},
+    ]
+    observed_proxies: list[dict[str, str]] = []
+
+    class _FakeResp:
+        status = 200
+
+        def read(self) -> bytes:
+            return b'{"ok":true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeOpener:
+        def open(self, request, timeout=None):
+            assert timeout == 30
+            return _FakeResp()
+
+    def fake_getproxies() -> dict[str, str]:
+        return proxy_sequence.pop(0)
+
+    def fake_build_opener(*handlers):
+        assert len(handlers) == 1 and isinstance(handlers[0], ProxyHandler)
+        observed_proxies.append(dict(handlers[0].proxies))
+        return _FakeOpener()
+
+    monkeypatch.setattr(mp, "getproxies", fake_getproxies)
+    monkeypatch.setattr(mp, "build_opener", fake_build_opener)
+
+    for _ in range(3):
+        status, body = mp._http_transport(Request("https://api.deepseek.com/models"), 30)
+        assert status == 200 and body == b'{"ok":true}'
+
+    assert observed_proxies == [
+        {"https": "http://127.0.0.1:7890"},
+        {},
+        {"https": "http://127.0.0.1:7891"},
+    ]

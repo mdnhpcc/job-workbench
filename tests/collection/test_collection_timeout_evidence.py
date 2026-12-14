@@ -74,3 +74,17 @@ def test_safety_signal_stops_without_later_reservations(tmp_path):
     assert len(attempts) == 1 and attempts[0]["status"] == "reserved"
     assert connector.detail_calls == ["test-a"] and len(repo.due_encounters(task)) == 3
     assert batches == 1 and result["progress"]["detail_used"] == 1
+
+
+def test_native_cdp_runtime_relaxes_only_page_navigate_timeout_cap():
+    from pathlib import Path
+
+    runtime_src = (
+        Path(__file__).resolve().parents[2]
+        / "backend"
+        / "collection"
+        / "connectors"
+        / "native_cdp_runtime.mjs"
+    ).read_text(encoding="utf-8")
+    assert "const maxTimeout = method === 'Page.navigate' ? 20000 : 6000;" in runtime_src
+    assert "Math.max(1, Math.min(maxTimeout, timeout))" in runtime_src

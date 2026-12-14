@@ -8,6 +8,7 @@ import {
   type ChatMonitorPolicy,
   type ChatMonitorPolicyResponse,
 } from '../../api/monitoring'
+import { useVisibilityPoll } from '../../utils/visibilityPoll'
 
 const monitorPolicyForm = ref<ChatMonitorPolicy>({
   auto_enabled: false,
@@ -38,6 +39,16 @@ async function refreshMonitorPolicy() {
     /* keep safe defaults if monitoring endpoint is unavailable */
   }
 }
+
+async function refreshMonitorPolicyStatusOnly() {
+  try {
+    monitorPolicy.value = await getChatMonitorPolicy()
+  } catch {
+    /* keep existing state on transient background poll failure */
+  }
+}
+
+useVisibilityPoll(refreshMonitorPolicyStatusOnly, 30_000)
 
 function validateMonitorPolicyForm(form: ChatMonitorPolicy): string | null {
   if (!Number.isInteger(form.interval_minutes) || form.interval_minutes < 5 || form.interval_minutes > 60) {

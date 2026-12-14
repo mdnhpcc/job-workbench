@@ -6,6 +6,7 @@ import {
   getBossDailyActivity,
   type BossDailyActivity,
 } from '../api/settings'
+import { useVisibilityPoll } from '../utils/visibilityPoll'
 
 const route = useRoute()
 const data = ref<BossDailyActivity | null>(null)
@@ -14,9 +15,9 @@ const loadFailed = ref(false)
 let requestSeq = 0
 let disposed = false
 
-async function load() {
+async function load(silent = false) {
   const seq = ++requestSeq
-  loading.value = true
+  if (!silent) loading.value = true
   try {
     const next = await getBossDailyActivity()
     if (!disposed && seq === requestSeq) {
@@ -24,7 +25,7 @@ async function load() {
       loadFailed.value = false
     }
   } catch {
-    if (!disposed && seq === requestSeq) {
+    if (!disposed && seq === requestSeq && (!silent || data.value === null)) {
       loadFailed.value = true
     }
   } finally {
@@ -35,8 +36,10 @@ async function load() {
 }
 
 const handleActivityEvent = () => {
-  void load()
+  void load(true)
 }
+
+useVisibilityPoll(() => load(true), 30_000)
 
 watch(
   () => route.fullPath,
@@ -83,7 +86,7 @@ onBeforeUnmount(() => {
       type="button"
       class="activity-refresh"
       :disabled="loading"
-      @click="load"
+      @click="() => load(false)"
     >
       刷新
     </button>

@@ -10,6 +10,7 @@ import {
   type SendingPolicy,
   type SendingPolicyResponse,
 } from '../../api/settings'
+import { useVisibilityPoll } from '../../utils/visibilityPoll'
 
 const sendingPolicyForm = ref<SendingPolicy>({
   window_enabled: true,
@@ -17,12 +18,12 @@ const sendingPolicyForm = ref<SendingPolicy>({
     { start: '09:00', end: '12:00' },
     { start: '14:00', end: '18:00' },
   ],
-  browse_min_seconds: 15,
-  browse_max_seconds: 30,
-  interval_min_seconds: 15,
-  interval_mean_seconds: 25,
-  interval_max_seconds: 35,
-  daily_send_limit: 100,
+  browse_min_seconds: 8,
+  browse_max_seconds: 15,
+  interval_min_seconds: 10,
+  interval_mean_seconds: 18,
+  interval_max_seconds: 25,
+  daily_send_limit: 150,
 })
 const sendingPolicyState = ref<SendingPolicyResponse | null>(null)
 const sendingPolicyLoading = ref(false)
@@ -53,6 +54,16 @@ async function refreshSendingPolicy() {
     /* keep safe defaults if sending-policy endpoint is unavailable */
   }
 }
+
+async function refreshSendingPolicyStatusOnly() {
+  try {
+    sendingPolicyState.value = await getSendingPolicy()
+  } catch {
+    /* keep existing state on transient background poll failure */
+  }
+}
+
+useVisibilityPoll(refreshSendingPolicyStatusOnly, 30_000)
 
 function isValidHhmm(value: string): boolean {
   if (!/^\d{2}:\d{2}$/.test(value)) return false

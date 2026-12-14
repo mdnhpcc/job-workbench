@@ -103,7 +103,9 @@ def test_greeting_v2_five_layer_prompt_and_payload_prefix_cache():
     assert all("salary" not in k for k in payload_a["preferences"])
     assert list(payload_a["preferences"].keys())[-1] == "current_year_month"
     assert payload_a["preferences"]["current_year_month"] == "2026-11"
-    assert payload_a["job"]["screening_conclusion"]["base_score"] == 85
+    assert payload_a["job"]["screening_conclusion"] == {"role_summary": "偏重 Agent 工程化与后端接口交付"}
+    assert "primary_reason" not in payload_a["job"]["screening_conclusion"]
+    assert "base_score" not in payload_a["job"]["screening_conclusion"]
     assert "screening_conclusion" not in payload_b["job"]
     assert any(entry.get("kind") == "summary" for entry in payload_a["candidate_facts"])
     assert any(entry.get("kind") == "projects" and "技术栈：Python, FastAPI, SQLite" in str(entry.get("text")) for entry in payload_a["candidate_facts"])
@@ -113,8 +115,13 @@ def test_greeting_v2_five_layer_prompt_and_payload_prefix_cache():
     no_pref_prompt = build_greeting_system_prompt(has_greeting_preference=False)
     with_pref_prompt = build_greeting_system_prompt(has_greeting_preference=True)
     assert greeting_prompt_sha256_for_payload(payload_a) == hashlib.sha256(no_pref_prompt.encode("utf-8")).hexdigest()
-    assert "5. 用户风格偏好" not in no_pref_prompt
-    assert "5. 用户风格偏好" in with_pref_prompt
+    assert "当前用户已在 preferences.greeting_preference" not in no_pref_prompt
+    assert "当前用户已在 preferences.greeting_preference" in with_pref_prompt
+    assert "严禁跨事实强行嫁接" in no_pref_prompt
+    assert "一律以用户偏好优先" in no_pref_prompt
+    assert "方便深入聊聊岗位吗" in no_pref_prompt
+    assert "是否还在招" not in no_pref_prompt
+    assert "发份简历供参考" not in no_pref_prompt
     msg_a = build_greeting_user_message(payload_a)
     assert "job_ref" not in msg_a
 
@@ -155,7 +162,7 @@ def test_greeting_v2_invocation_pinpoint_correction_and_blocking(tmp_path):
         assert adapter.invocations[0].reasoning_effort == "high"
         assert adapter.invocations[1].reasoning_effort == "low"
         assert "bad-site.example" not in (adapter.invocations[1].correction_prompt or "")
-        assert "严禁包含任何网址" in (adapter.invocations[1].correction_prompt or "")
+        assert "未经用户提供的网址外链" in (adapter.invocations[1].correction_prompt or "")
 
         # regenerate_greeting also uses standalone _invoke_greeting
         adapter.responses.append(json.dumps({"schema_version": "job-greeting-v2", "text": "简短Python实战招呼语，方便沟通吗？", "evidence_ids": ["P1-1"]}, ensure_ascii=False))
@@ -439,3 +446,164 @@ def test_warmup_circuit_break_cleans_remaining_and_regen_uses_service_mode(tmp_p
     repo.finish(followup_req["id"], 0)
     regen = prod_svc.regenerate_greeting(followup_req["id"], None, g1["id"])
     assert regen["source"] == "model"
+
+
+def test_greeting_allows_user_supplied_github_url_and_blocks_fabricated_url():
+    from backend.materials.contract import extract_user_allowed_urls, greeting_safety_issues
+
+    base_facts = facts().model_dump(mode="json")
+    frozen = {
+        "greeting_preference": "可附带我的开源作品 https://github.com/mdnhpcc/job-workbench 供参考",
+        "candidate_facts": base_facts,
+        "preferences": {"greeting_preference": "可附带我的开源作品 https://github.com/mdnhpcc/job-workbench 供参考"},
+    }
+    allowed = extract_user_allowed_urls(frozen)
+    assert "github.com/mdnhpcc/job-workbench" in allowed
+
+    # User-supplied URL (both bare domain/path and https:// form) is allowed
+    ok_bare = "有Python与SQLite全栈开发经验，做过离线流程调试与测试，开源项目见 github.com/mdnhpcc/job-workbench，方便深入聊聊岗位吗？"
+    ok_https = "有Python与SQLite全栈开发经验，做过离线流程调试与测试，开源项目见 https://github.com/mdnhpcc/job-workbench ，方便深入聊聊岗位吗？"
+    assert greeting_safety_issues(ok_bare, allowed_urls=allowed) == []
+    assert greeting_safety_issues(ok_https, allowed_urls=allowed) == []
+    assert greeting_review(ok_bare, allowed_urls=allowed)[0] == "ready"
+    validated = validate_greeting_only(
+        json.dumps({"schema_version": "job-greeting-v2", "text": ok_bare, "evidence_ids": ["P1-1"]}, ensure_ascii=False),
+        frozen,
+        {"P1-1": "project-item-v1"},
+    )
+    assert "github.com/mdnhpcc/job-workbench" in validated.text
+
+    # Model-fabricated unauthorized URL is still blocked
+    bad_url = "有Python与SQLite全栈开发经验，欢迎访问 https://fabricated-site.example 查看更多，方便深入聊聊岗位吗？"
+    issues = greeting_safety_issues(bad_url, allowed_urls=allowed)
+    assert any(code == "GREETING_URL_FORBIDDEN" for code, _ in issues)
+    assert greeting_review(bad_url, allowed_urls=allowed)[0] == "needs_edit"
+
+    # Off-platform contacts remain strictly forbidden even with allowed URLs
+    bad_contact = "有Python与SQLite全栈开发经验，微信 abc123456，项目见 github.com/mdnhpcc/job-workbench，方便深入聊聊岗位吗？"
+    contact_issues = greeting_safety_issues(bad_contact, allowed_urls=allowed)
+    assert any(code == "GREETING_CONTACT_FORBIDDEN" for code, _ in contact_issues)
+
+
+def test_regenerate_greeting_uses_latest_facts_and_drops_stale_review_reason(tmp_path):
+    from backend.materials.repository import MaterialIntegrityError
+    from backend.profiles.schemas import candidate_selection_for_facts
+
+    path, jobs = stage5_database(tmp_path, 1)
+    repo = MaterialRepository(path)
+    profile = ProfileRepository(path)
+
+    # Seed an old fact v1 containing a legacy metric "推荐准确率约90%"
+    old_facts = facts("v1")
+    old_facts = old_facts.model_copy(
+        update={
+            "projects": [
+                old_facts.projects[0].model_copy(
+                    update={
+                        "content": [
+                            old_facts.projects[0].content[0].model_copy(
+                                update={"text": "实现Python离线精筛工作流，真实分组测试推荐准确率约90%"}
+                            )
+                        ]
+                    }
+                )
+            ]
+        }
+    )
+    cur_fact_id, _ = repo.latest_profile_version_ids()
+    fact_v1, _ = profile.publish_fact(old_facts, candidate_selection_for_facts(old_facts), {"kind": "manual"}, cur_fact_id)
+
+    # Create a greeting request under old fact v1 and publish an initial greeting
+    old_req = repo.create_request(jobs[0], None, "", request_kind="greeting")
+    with db.transaction(path) as cx:
+        cx.execute("UPDATE material_requests SET status='running' WHERE id=?", (old_req["id"],))
+    old_greeting = repo.publish_greeting(
+        old_req["id"],
+        None,
+        "做过Python离线精筛工作流，真实分组测试推荐准确率约90%，方便深入聊聊岗位吗？",
+        ["project-item-v1"],
+        "ready",
+        "fake",
+        None,
+    )
+    repo.finish(old_req["id"], 0)
+
+    # Now update candidate facts to v2 removing "90%" completely
+    new_facts = facts("v2")
+    new_facts = new_facts.model_copy(
+        update={
+            "projects": [
+                new_facts.projects[0].model_copy(
+                    update={
+                        "content": [
+                            new_facts.projects[0].content[0].model_copy(
+                                update={"text": "独立开发FastAPI与Vue全栈工作台，支持结构化校验与离线测试"}
+                            )
+                        ]
+                    }
+                )
+            ]
+        }
+    )
+    fact_v2, _ = profile.publish_fact(new_facts, candidate_selection_for_facts(new_facts), {"kind": "manual"}, fact_v1["id"])
+
+    # Simulate stale review_context pointing to old fact v1 in build_greeting_model_payload
+    stale_frozen = {
+        "versions": {"fact_version_id": fact_v2["id"]},
+        "candidate_facts": new_facts.model_dump(mode="json"),
+        "preferences": preferences().model_dump(mode="json"),
+        "job": {"job_ref": "fixture-stale", "title": "AI全栈工程师", "company": "虚构公司"},
+        "jd": {"duties": ["负责AI全栈研发"], "requirements": ["熟悉FastAPI与Vue"]},
+        "review_context": {
+            "fact_version_id": old_req["fact_version_id"],
+            "conclusion": {
+                "role_summary": "旧版岗位概括",
+                "primary_reason": "旧版理由含真实分组测试推荐准确率约90%",
+                "base_score": 90,
+            },
+        },
+    }
+    stale_payload, _ = build_greeting_model_payload(stale_frozen, current_year_month="2026-12")
+    assert "screening_conclusion" not in stale_payload["job"]
+    assert "90%" not in build_greeting_user_message(stale_payload)
+
+    # Capture what regenerate_greeting actually sends to the model after facts updated to v2
+    captured_invocations = []
+
+    class _CaptureAdapter:
+        def generate(self, invocation):
+            captured_invocations.append(invocation)
+            return json.dumps(
+                {
+                    "schema_version": "job-greeting-v2",
+                    "text": "有FastAPI与Vue全栈开发经验，做过结构化校验与离线测试工作台，方便深入聊聊岗位吗？",
+                    "evidence_ids": ["P1-1"],
+                },
+                ensure_ascii=False,
+            )
+
+    svc = MaterialService(repo, _PassRenderer(), _CaptureAdapter(), mode="production")
+    fresh_greeting = svc.regenerate_greeting(old_req["id"], None, old_greeting["id"])
+    assert len(captured_invocations) == 1
+    sent_user_prompt = captured_invocations[0].user_prompt
+    assert "90%" not in sent_user_prompt
+    assert "独立开发FastAPI与Vue全栈工作台" in sent_user_prompt
+    assert fresh_greeting["request_id"] != old_req["id"]
+    assert fresh_greeting["source"] == "model"
+    assert fresh_greeting["review_status"] == "ready"
+    assert repo.has_fresh_ready_greeting(jobs[0]) is True
+
+    # Failure during fresh regenerate must NOT leave an orphan running request
+    new_facts_v3 = facts("v3")
+    profile.publish_fact(new_facts_v3, candidate_selection_for_facts(new_facts_v3), {"kind": "manual"}, fact_v2["id"])
+
+    class _FailAdapter:
+        def generate(self, invocation):
+            raise ModelProviderError("MODEL_TIMEOUT", retryable=True)
+
+    fail_svc = MaterialService(repo, _PassRenderer(), _FailAdapter(), mode="production")
+    with pytest.raises(MaterialIntegrityError, match="MODEL_TIMEOUT"):
+        fail_svc.regenerate_greeting(fresh_greeting["request_id"], None, fresh_greeting["id"])
+    with db.connect(path) as cx:
+        running_cnt = cx.execute("SELECT count(*) FROM material_requests WHERE status='running'").fetchone()[0]
+    assert running_cnt == 0

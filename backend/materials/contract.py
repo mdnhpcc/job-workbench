@@ -608,8 +608,9 @@ def _duplicate_reject_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+_URL_PATH_CHARS = r"[^\s<>\"'，。；：！？（）【】《》“”‘’、\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]"
 _URL_PATTERN = re.compile(
-    r"(?:https?://\S+|www\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\b[A-Za-z0-9-]{2,}\.(?:com|cn|net|org|io|dev|top|me|cc|xyz|ai|app)(?:/\S*)?\b)",
+    rf"(?:https?://{_URL_PATH_CHARS}+|www\.[A-Za-z0-9.-]+\.[A-Za-z]{{2,}}(?:/{_URL_PATH_CHARS}*)?|\b[A-Za-z0-9-]{{2,}}\.(?:com|cn|net|org|io|dev|top|me|cc|xyz|ai|app)(?:/{_URL_PATH_CHARS}*)?)",
     re.IGNORECASE,
 )
 _EMAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -621,11 +622,57 @@ _CONTACT_HANDLE_PATTERN = re.compile(
 _FORBIDDEN_GREETING_PHRASES = ("已发送", "已经投递", "保证胜任", "精通所有", "贵司JD")
 
 
-def greeting_safety_issues(text: str) -> list[tuple[str, str]]:
-    """Detect forbidden URLs, off-platform contacts, sentence/length overflow, and exaggerated claims."""
+_URL_TRAILING_PUNCT = ".,;:!?，。；：！？）】』》\"'、"
+
+
+def _canonicalize_url_token(raw: str) -> str:
+    cleaned = str(raw or "").strip().rstrip(_URL_TRAILING_PUNCT).lower()
+    cleaned = re.sub(r"^https?://", "", cleaned)
+    cleaned = re.sub(r"^www\.", "", cleaned)
+    return cleaned.rstrip("/")
+
+
+def _collect_url_tokens_from_value(value: Any, out: set[str]) -> None:
+    if isinstance(value, str):
+        for match in _URL_PATTERN.finditer(value):
+            token = _canonicalize_url_token(match.group(0))
+            if token:
+                out.add(token)
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            _collect_url_tokens_from_value(item, out)
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _collect_url_tokens_from_value(item, out)
+
+
+def extract_user_allowed_urls(frozen: dict[str, Any] | None) -> set[str]:
+    """Extract canonicalized URL tokens explicitly supplied by the user in greeting_preference or candidate_facts."""
+    allowed: set[str] = set()
+    if not isinstance(frozen, dict):
+        return allowed
+    _collect_url_tokens_from_value(frozen.get("greeting_preference") or "", allowed)
+    prefs = frozen.get("preferences")
+    if isinstance(prefs, dict):
+        _collect_url_tokens_from_value(prefs.get("greeting_preference") or "", allowed)
+    _collect_url_tokens_from_value(frozen.get("candidate_facts") or {}, allowed)
+    return allowed
+
+
+def greeting_safety_issues(text: str, *, allowed_urls: set[str] | None = None) -> list[tuple[str, str]]:
+    """Detect unauthorized URLs, off-platform contacts, sentence/length overflow, and exaggerated claims."""
     issues: list[tuple[str, str]] = []
-    if _URL_PATTERN.search(text):
-        issues.append(("GREETING_URL_FORBIDDEN", "招呼语严禁包含任何网址、URL 或域名外链。"))
+    allowed_norm = {_canonicalize_url_token(item) for item in (allowed_urls or set()) if _canonicalize_url_token(item)}
+    unauthorized_url = False
+    for match in _URL_PATTERN.finditer(text):
+        token = _canonicalize_url_token(match.group(0))
+        if token and token not in allowed_norm:
+            unauthorized_url = True
+            break
+    if unauthorized_url:
+        issues.append(("GREETING_URL_FORBIDDEN", "招呼语严禁擅自编造或插入未经用户提供的网址外链。"))
     if _EMAIL_PATTERN.search(text) or _PHONE_PATTERN.search(text) or _CONTACT_HANDLE_PATTERN.search(text):
         issues.append(("GREETING_CONTACT_FORBIDDEN", "招呼语严禁包含微信号、手机号、QQ 或邮箱等站外联系方式。"))
     sentences = [part for part in re.split(r"[。！？!?]+", text) if part.strip()]
@@ -638,8 +685,8 @@ def greeting_safety_issues(text: str) -> list[tuple[str, str]]:
     return issues
 
 
-def validate_greeting_safety(text: str) -> None:
-    issues = greeting_safety_issues(text)
+def validate_greeting_safety(text: str, *, allowed_urls: set[str] | None = None) -> None:
+    issues = greeting_safety_issues(text, allowed_urls=allowed_urls)
     if issues:
         codes = sorted({code for code, _ in issues})
         messages = [msg for _, msg in issues]
@@ -703,7 +750,7 @@ def validate_greeting_only(
     if _duplicates(mapped_ids):
         raise ContractError(["GREETING_EVIDENCE_INVALID"], error_messages=["evidence_ids 不能包含重复事实条目。"])
 
-    safety_issues = greeting_safety_issues(text_clean)
+    safety_issues = greeting_safety_issues(text_clean, allowed_urls=extract_user_allowed_urls(frozen))
     if safety_issues:
         raise ContractError(
             sorted({code for code, _ in safety_issues}),
@@ -726,10 +773,10 @@ def validate_greeting_only(
     return GreetingChoice(text=text_clean, evidence_ids=mapped_ids)
 
 
-def greeting_review(text: str) -> tuple[str, list[str]]:
+def greeting_review(text: str, *, allowed_urls: set[str] | None = None) -> tuple[str, list[str]]:
     warnings: list[str] = []
     if len(text) < 55 or len(text) > 120:
         warnings.append("LENGTH_OUTSIDE_SUGGESTION")
-    if greeting_safety_issues(text):
+    if greeting_safety_issues(text, allowed_urls=allowed_urls):
         return "needs_edit", warnings + ["MANUAL_REVIEW_REQUIRED"]
     return "ready", warnings

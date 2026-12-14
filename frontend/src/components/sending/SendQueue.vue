@@ -57,9 +57,7 @@ function statusTagType(status: SendTask['status']): 'success' | 'danger' | 'warn
   return 'info'
 }
 
-const attentionCount = computed(
-  () => items.value.filter(item => ATTENTION_STATUSES.has(item.status)).length,
-)
+const attentionCount = computed(() => items.value.length)
 const hasAttention = computed(() => attentionCount.value > 0)
 const hasDanger = computed(() => items.value.some(item => DANGER_STATUSES.has(item.status)))
 
@@ -98,18 +96,45 @@ function toggleExpanded() {
   expanded.value = !expanded.value
 }
 
-let timer: number | undefined
+let timer: ReturnType<typeof setInterval> | undefined
+let disposed = false
+
+function stopRunningPoll() {
+  if (timer !== undefined) {
+    clearInterval(timer)
+    timer = undefined
+  }
+}
+
+function syncRunningPoll() {
+  if (disposed) {
+    stopRunningPoll()
+    return
+  }
+  const hasRunning = items.value.some(item => item.status === 'running')
+  if (hasRunning && timer === undefined && typeof setInterval === 'function') {
+    timer = setInterval(() => {
+      void load()
+    }, 1000)
+  } else if (!hasRunning) {
+    stopRunningPoll()
+  }
+}
 
 async function load() {
   try {
-    const tasks = await recentSending()
+    const tasks = (await recentSending()).filter(item => ATTENTION_STATUSES.has(item.status))
+    if (disposed) return
     const batchIds = [...new Set(tasks.map(item => item.batch_id))]
-    const results = await Promise.all(batchIds.map(id => sendingBatchSummary(id)))
+    const results = batchIds.length ? await Promise.all(batchIds.map(id => sendingBatchSummary(id))) : []
+    if (disposed) return
     items.value = tasks
     summaries.value = Object.fromEntries(batchIds.map((id, index) => [id, results[index]]))
     error.value = ''
     syncExpanded()
+    syncRunningPoll()
   } catch (value) {
+    if (disposed) return
     error.value = value instanceof Error ? value.message : '发送队列读取失败'
   }
 }
@@ -118,33 +143,34 @@ async function act(action: () => Promise<unknown>) {
   busy.value = true
   try {
     await action()
+    if (disposed) return
     await load()
+    if (disposed) return
     emit('updated')
   } catch (value) {
+    if (disposed) return
     error.value = value instanceof Error ? value.message : '操作失败'
   } finally {
-    busy.value = false
+    if (!disposed) busy.value = false
   }
 }
 
 onMounted(() => {
-  load()
-  timer = window.setInterval(() => {
-    if (items.value.some(item => item.status === 'running')) load()
-  }, 1000)
+  void load()
 })
 
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer)
+  disposed = true
+  stopRunningPoll()
 })
 
 defineExpose({ load })
 </script>
 <template>
-  <el-card shadow="never" class="send-queue">
+  <el-card v-if="hasAttention || error" shadow="never" class="send-queue">
     <header class="queue-header">
       <div class="queue-heading">
-        <h2>发送记录与队列</h2>
+        <h2>待处理发送任务</h2>
         <el-tag
           v-if="hasAttention"
           :type="hasDanger ? 'danger' : 'warning'"
@@ -152,14 +178,6 @@ defineExpose({ load })
           size="small"
         >
           有 {{ attentionCount }} 条待处理任务
-        </el-tag>
-        <el-tag
-          v-else
-          :type="items.length ? 'success' : 'info'"
-          effect="light"
-          size="small"
-        >
-          近期 {{ items.length }} 条记录 · 无异常
         </el-tag>
       </div>
       <div class="queue-header-actions">
@@ -177,8 +195,7 @@ defineExpose({ load })
 
     <el-alert v-if="error" type="error" :closable="false" :title="error" />
 
-    <div v-if="expanded" class="queue-body">
-      <p v-if="!items.length" class="empty-hint">暂无已确认发送记录</p>
+    <div v-if="expanded && hasAttention" class="queue-body">
       <section v-for="batch in batchGroups" :key="batch.batchId" class="batch">
         <div class="batch-head">
           <h3>发送批次 · {{ formatDateTime(batch.createdAt) || '近期' }}</h3>

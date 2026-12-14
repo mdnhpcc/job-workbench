@@ -1,29 +1,84 @@
 # 求职工作台（Job Workbench）
 
+[![CI](https://github.com/mdnhpcc/job-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/mdnhpcc/job-workbench/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/mdnhpcc/job-workbench?display_name=tag)](https://github.com/mdnhpcc/job-workbench/releases)
+![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![Vue 3 + TypeScript](https://img.shields.io/badge/Frontend-Vue%203%20%2B%20TypeScript-42b883?logo=vuedotjs&logoColor=white)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
+
 面向单用户、本地优先（Local-First）与人机协同（Human-in-the-Loop）的 AI 求职全流程工作台。
 
-项目围绕 **账号安全 > 平台规则 > 求职效果 > 自动化效率** 的核心原则设计，覆盖 **候选人事实母版管理 → BOSS 直聘岗位采集与规则预筛 → 多维度 AI 精筛评分 → 事实可溯源定制简历与招呼语生成 → 人工显式审批发送与 HR 回复监测 → 模拟面试准备** 全链路，所有业务数据、SQLite 数据库与模型凭据均保存在用户本机。
+> **个人求职完全免费开源**（基于非商业许可），所有候选人资料、岗位数据、SQLite 数据库与模型 API Key **100% 保存在你自己的电脑本机**，不经任何第三方中转服务器。
+> 👉 **Windows 用户开箱即用**：[前往 Releases 下载最新安装包 →](https://github.com/mdnhpcc/job-workbench/releases)
+
+**适合谁用**：
+- 不想把 BOSS 账号交给“全自动海投脚本”，看重 **账号安全与人工最后把关**；
+- 反感 AI 瞎编经历或夸大年限，希望简历 **严格忠于真实事实、一岗一精准挑选排序**；
+- 希望把精力集中在值得聊的岗位，同时用 **低成本模型调用（实测 DeepSeek 单次平均约 ¥0.01）** 完成精筛、定制、复盘与面试准备。
 
 ---
 
 ## 核心特性
 
-- **账号安全与防封控优先**：内置单日采集/详情/发送/回复监测额度门禁与发送时间窗；遇到验证码、滑块或风控提示立即停止，绝不自动绕过或静默群发。
-- **人机协同防发错**：所有对外招呼语与定制简历均须经人工勾选或逐岗审批后才会触发发送；投递执行前校验目标岗位与会话上下文，未知结果转入人工核对（`needs_review`），绝不盲目重试。
-- **真实经历防幻觉与 0-Token 排版微调**：简历内容严格从候选人事实母版逐条组装并绑定证据 ID，拒绝凭空捏造项目或年限；生成 A4 PDF 后基于 `pdfinfo` / `pdftoppm` 进行 0-Token 字号与行距自适应排版微调。
-- **单端口开箱即用**：Windows 11 用户解压 Release 包后双击 `启动工作台.bat` 即可启动单端口服务并自动打开浏览器，默认端口 `8000` 冲突时自动顺延。
+1. **候选人事实母版 +「只选排、不改写」防幻觉机制**
+   - 用户在本地一次性维护结构化的「候选人事实母版」（支持 `.md` / `.docx` / `.pdf` 简历导入与分类核对），并为每条经历标记 **固定必选 / 候选 / 数量上限**；
+   - 一岗一定制时，**大模型只负责按目标岗位 JD 相关性挑选候选项与调整排序，后端按母版逐条原文组装并校验，绝不篡改原始措辞、绝不捏造项目、年限或业绩**。
+2. **双层可控评分：客观匹配分 + 用户自主控制的个人主观额外加分**
+   - 大模型只负责四维客观打分（核心职责 / 可迁移能力 / 硬性资格 / 工具行业）并识别福利与偏好条款，形成 **客观匹配分（0–100）**；
+   - **双休、大小周、全额五险一金与个人加分偏好加多少分、匹配分推荐门槛设多少分，完全由用户在本地自主设定**，调整策略后 **0-Token 即时重算总分与看板排序**，无需重复调用模型。
+3. **0-Token 本地排版微调与自动控页**
+   - 定制简历生成后，支持 **左右分栏实时对比预览**，可 **0-Token** 调整字号、行距、页边距、大模块与条目顺序（支持鼠标拖拽），并内置 1 页 / 2 页自适应控页防溢出与 A4 PDF / 逐页高清 PNG 导出。
+4. **极低模型调用成本（单次平均约 ¥0.01）**
+   - 采集入库阶段先经过规则预筛（黑名单公司、本地月薪区间、跳过猎头/日结）过滤无效岗位，避免浪费 Token；
+   - 精筛与材料生成提示词采用 **5 层静态→动态前缀缓存排序**，接入 DeepSeek 官方接口实测 **单次模型调用平均成本约 0.01 元人民币**。
+5. **账号安全优先，绝非全自动海投**
+   - 内置单日采集、详情、发送、聊天扫描配额与允许发送时间窗、发前模拟浏览停留与随机发送间隔；遇验证码、滑块或风控提示立即熔断停止；
+   - 每条招呼语与简历必须经 **人工显式勾选/审批** 才会通过本地专用 Chrome 调试口发出；开启后台聊天回复监测时仅 **只读扫描 HR 回复并自动推进看板状态**，绝不代用户自动回复。
+6. **与投递版本强绑定的模拟面试准备**
+   - 收到 HR 约面后，直接绑定 **当初发给该公司的那一版定制简历正文 + 原岗位 JD + 岗位备注**，一键生成可直接复制使用的「面试主持指令」与「复盘与核查指令」。
+
+---
+
+## 6 大模块功能全景与人机分工
+
+| 阶段模块 | 系统负责做什么 | 用户掌控什么 |
+| --- | --- | --- |
+| **1. 候选人资料** | 解析导入简历、生成结构化事实母版、本地实时估算 1–2 页篇幅 | 核对并修订事实正文、设定固定必选项/候选上限、定义求职偏好与底线 |
+| **2. 岗位采集** | 驱动本地专用 Chrome 采集岗位与详情、按黑名单/月薪/用工规则预筛 | 填写关键词与城市、随时手动暂停/继续、掌控单日列表与详情配额 |
+| **3. 模型筛选** | 调用本地 Key 进行四维客观评分、早退分流与福利/底线核查（保留原文依据） | 勾选待筛岗位或数量、自主设置匹配门槛与额外加分分值、0-Token 随时重算 |
+| **4. 岗位看板与定制** | 批量/单岗生成可溯源定制简历与自然口吻招呼语、0-Token 版面微调、展示实时任务进度 | 审阅/修改招呼语、拖拽微调简历顺序、选择纯文字或图文、**人工勾选才发送** |
+| **5. HR 回复监测** | 按设定间隔只读监测 BOSS 聊天新回复、自动把唯一匹配岗位推进「沟通中」与总览提醒 | 决定是否开启后台自动监测与扫描上限、亲自打开 BOSS 聊天与 HR 沟通约面 |
+| **6. 模拟面试准备** | 锁定已投递版本定制简历与 JD，输出针对性面试追问与复盘核查提示词 | 选择面试轮次、追问强度、时长与补充重点，自由选择外部大模型开展练习 |
+
+## 与常见“全自动海投/AI 改简历工具”的区别
+
+| 对比维度 | 常见全自动海投 / AI 改写工具 | 求职工作台（Job Workbench） |
+| --- | --- | --- |
+| **简历真实性** | AI 自由润色扩写，容易虚构成果或夸大细节 | **候选人事实母版 + 只选排不改写**，逐条溯源不编造 |
+| **评分与排序权** | 黑盒综合打分，偏重平台热度而非个人偏好 | **客观匹配分 + 用户自主额外加分**，调权重 0-Token 秒重排 |
+| **发送控制权** | 脚本后台静默盲目群发、易发错或触发封控 | 每日配额 + 时间窗 + 随机间隔 + **人工勾选才发送** |
+| **数据与成本** | 账号/简历需上传第三方服务端或按月订阅收费 | 数据与 Key **100% 留存本机**，自带模型 Key **单次调用约 ¥0.01** |
 
 ---
 
 ## 界面预览
 
-| 工作台总览（漏斗、安全配额与 HR 回复动态） | 岗位看板（批量定制与批量招呼发送列表） |
+| 工作台总览（漏斗转化、安全配额与 HR 回复动态） | 岗位看板（地点薪资、批量进度与自然招呼语勾选发送） |
 | --- | --- |
 | ![工作台总览](docs/screenshots/01-overview.png) | ![岗位看板批量招呼](docs/screenshots/02-board-batch-greeting.png) |
 
-| 岗位协同抽屉（定制简历预览、招呼语编辑与模拟面试） | 连接与模型设置（多厂商配置与专用 Chrome 3 步引导） |
+| 定制简历预览与 0-Token 排版工作台（左右分栏微调与控页） | AI 四维精筛详情（客观匹配分 + 自主额外加分 + 底线核查） |
 | --- | --- |
-| ![岗位协同抽屉](docs/screenshots/03-job-workspace-drawer.png) | ![连接与模型设置](docs/screenshots/04-settings-chrome-guide.png) |
+| ![定制简历与版面微调](docs/screenshots/03-resume-workspace.png) | ![AI四维精筛详情](docs/screenshots/04-review-detail.png) |
+
+<details>
+<summary>查看更多界面截图（候选人事实母版选材控制 & 绑定投递版本的模拟面试）</summary>
+
+| 候选人资料与简历选材控制（固定必选 / 候选上限 / 0-Token 篇幅估算） | 模拟面试准备（绑定当岗定制简历与双份可复制指令） |
+| --- | --- |
+| ![候选人事实母版与选材控制](docs/screenshots/05-candidate-facts.png) | ![模拟面试准备](docs/screenshots/06-mock-interview.png) |
+
+</details>
 
 ---
 
@@ -52,22 +107,22 @@ flowchart LR
    - 配合后端双步状态机（`send_tasks` / `send_steps`）与页面岗位核验守卫，杜绝串岗发错 HR 或重复投递。
 2. **多阶段 AI 成本与真实性防幻觉治理**
    - 采集入库阶段先执行确定性规则预筛与黑名单过滤，过滤无效/空壳 JD 后再送入模型精筛；
-   - 支持 DeepSeek、OpenAI 兼容等多厂商模型预设与熔断重试；模型输出全部经过严格 JSON Schema 校验、原文引用核对（`_basis_valid`）及证据 ID 绑定，配合 0-Token PDF 页数自适应排版算法稳定输出 1-2 页简历。
+   - 支持 DeepSeek（默认 `deepseek-flash` / `deepseek-v4-pro`）、OpenAI 兼容等多厂商模型预设与代理热感知重试；模型输出全部经过严格 JSON Schema 校验、原文引用核对（`_basis_valid`）及证据 ID 绑定，配合 0-Token PDF 页数自适应排版算法稳定输出 1–2 页简历。
 3. **本地安全边界与全链路自动化门禁**
    - 后端仅监听 `127.0.0.1` 回环地址，强制 `Host` / `Origin` / `X-Session-Token` 校验；本地 API Key 文件通过 Windows `icacls` 隔离为仅当前用户可读；
-   - 全仓库沉淀 1000+ 后端 `pytest` 用例与前端 `ESLint` / `vue-tsc` / `Vitest` / `Vite` 构建检查，并接入 GitHub Actions CI。
+   - 全仓库沉淀 1,168+ 后端 `pytest` 用例与 200+ 前端 `Vitest` 单测，配套 `ESLint` / `vue-tsc` / `Vite` 构建检查，并接入 GitHub Actions CI。
 
 ---
 
-## Windows 11 5 分钟快速上手
+## Windows 10/11 5 分钟快速上手
 
 ### 方式一：使用 Release ZIP（推荐普通用户）
 
-1. 从 Release 下载压缩包并解压至纯英文无空格目录（例如 `C:\job-workbench`）。
+1. 从 [GitHub Releases](https://github.com/mdnhpcc/job-workbench/releases) 下载最新压缩包并解压至纯英文无空格目录（例如 `C:\job-workbench`）。
 2. 双击根目录 **`启动工作台.bat`**（自动检测 `pwsh.exe` 或系统内置 Windows PowerShell 5.1，若缺失运行环境会给出清晰中文提示）。
 3. 服务就绪后会自动在默认浏览器打开 `http://127.0.0.1:8000`（若 `8000` 被占用会自动顺延尝试后续可用端口）。
 
-> **说明**：轻量级源码 Release 包需本机已安装 Python 3.13（或 `uv`）；若下载包含便携运行时的完整版，则可直接双击运行。
+> **说明**：轻量级源码 Release 包需本机已安装 Python 3.13（或 `uv`）；首次启动建议安装 Node.js 与 Chrome 后即可使用完整采集、排版预览与发送协同功能。
 
 ### 方式二：从源码运行（开发者）
 
@@ -78,7 +133,7 @@ flowchart LR
 # 2. 构建前端静态资源（生成 frontend/dist）
 ./scripts/run_project_node.ps1 -TaskRoot ./work/local-workbench -RuntimeRoot ./work/local-workbench/runtime -Tool npm run build
 
-# 3. 启动单端口桌面工作台（默认使用 work/local-workbench）
+# 3. 启动单端口桌面工作台（默认使用 work/local-workbench，开箱默认正式模式）
 ./scripts/launch_workbench.ps1
 ```
 
@@ -86,18 +141,18 @@ flowchart LR
 
 ### 首次使用必看（3 步连接模型与本地 Chrome）
 
-1. **配置模型与 API Key**：进入工作台 **设置 → 连接与模型**，选择模型服务商预设并保存本地 API Key（仅存于本机隔离目录，默认状态为“已保存，未验证”）。
+1. **配置模型与 API Key**：进入工作台 **设置 → 连接与模型**，选择模型服务商预设并保存本地 API Key（仅存于本机隔离目录，支持一键「测试连接」）。
 2. **启动专用 Chrome 窗口**：在 **本地 Chrome 连接** 卡片中点击 **复制命令**，打开 Windows PowerShell 粘贴并回车运行（将使用独立隔离的 `work/chrome-cdp-profile` 目录并开启 `9223` 调试口）。
 3. **登录并连通**：在弹出的专用 Chrome 中打开 BOSS 直聘网页版并完成登录（使用期间请保持该窗口开启），回到设置页点击 **测试连接**，提示连通后即可在 **岗位采集** 与 **岗位看板** 中使用完整流程。
 
-> 注：通过源码默认脚本启动时，`JOB_WORKBENCH_ADAPTER_MODE` 默认为安全的 `disabled`（只读查看与离线管理）；如需连接真实模型或本地 Chrome，请在启动前设置环境变量 `JOB_WORKBENCH_ADAPTER_MODE=production`（或在测试时设为 `fixture`）。
+> **说明**：双击 `启动工作台.bat` 与运行 `./scripts/launch_workbench.ps1` 默认直接以 **正式模式（`production`）** 启动，开箱即可连接本地模型 Key 与专用 Chrome；仅在做离线只读演示或开发者调试时，才需要通过环境变量将 `JOB_WORKBENCH_ADAPTER_MODE` 覆写为 `disabled` 或 `fixture`。
 
 ---
 
 ## 安全红线、免责声明与开源许可
 
 - **安全与合规红线**：本工具严格遵循本地个人辅助定位，**不提供**自动绕过验证码/滑块、突破平台频率限制、自动无确认群发或伪造个人履历的功能。使用者应严格遵守目标招聘平台的服务条款及相关法律法规，对账号操作与投递内容自行承担全部责任。
-- **开源许可**：本项目基于根目录 [`LICENSE`](LICENSE) 中的 **PolyForm Noncommercial License 1.0.0** 协议开源（**仅限非商业用途**）。
+- **开源许可**：本项目基于根目录 [`LICENSE`](LICENSE) 中的 **PolyForm Noncommercial License 1.0.0** 协议开源（**仅限个人与非商业用途**）。
 - **字体与第三方声明**：项目仓库与 Release 打包产物**不分发任何商业字体文件**（[`templates/resume_visual_master_v2.html`](templates/resume_visual_master_v2.html) 仅按需调用用户系统本机已安装的 `Microsoft YaHei` / `Arial`）。完整依赖、Font / Poppler / Chromium 许可证与规范说明见：
   - [环境说明](docs/environment.md)
   - [第三方声明](docs/third-party-notices.md)
@@ -120,7 +175,11 @@ flowchart LR
 </details>
 
 <details>
-<summary>3. 为什么“测试连接”提示未检测到 BOSS 直聘标签页，或者发送功能不可用？</summary>
+<summary>3. 为什么“测试连接”提示未检测到 BOSS 直聘标签页，或者无法采集/发送？</summary>
 
-请确认两点：① 专用 Chrome 窗口是通过设置页复制的 `--remote-debugging-port=9223` 命令启动，且该窗口中已打开并登录 BOSS 直聘网页版；② 如需启用真实模型与 Chrome 协同，请以 `JOB_WORKBENCH_ADAPTER_MODE=production` 启动工作台。
+请确认两点：① 专用 Chrome 窗口是通过设置页复制的 `--remote-debugging-port=9223` 命令启动，且该窗口中已打开并登录 BOSS 直聘网页版；② 工作台处于正常的默认启动方式（未在命令行手动覆写 `JOB_WORKBENCH_ADAPTER_MODE=disabled`）。
 </details>
+
+---
+
+如果这个项目帮你省下了刷职位、改简历和防封控的精力，欢迎在右上角点一个 **Star** 支持迭代；遇到问题或有实用建议，也欢迎提交 [Issue](https://github.com/mdnhpcc/job-workbench/issues) 反馈！

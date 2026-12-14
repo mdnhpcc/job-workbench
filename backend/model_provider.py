@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, getproxies
 
 from backend.observability import RuntimeObservability, prompt_fingerprint
 from backend.settings.model_config import (
@@ -68,7 +68,9 @@ class ModelProviderError(RuntimeError):
 
 
 def _http_transport(request: Request, timeout: int) -> tuple[int, bytes]:
-    with urlopen(request, timeout=timeout) as response:
+    """Open model HTTP requests with live OS/env proxy lookup so runtime proxy toggles work without restart."""
+    opener = build_opener(ProxyHandler(getproxies()))
+    with opener.open(request, timeout=timeout) as response:
         return response.status, response.read()
 
 

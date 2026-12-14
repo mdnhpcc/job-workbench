@@ -365,7 +365,7 @@ def test_read_boss_activity_today_counts_and_thresholds(tmp_path: Path) -> None:
         "detail_level": "danger",
         "jobs_added_today": 2,
         "sent_today": 40,
-        "sent_limit": 100,
+        "sent_limit": 150,
         "sent_level": "normal",
     }
     assert read_boss_activity_today(db_path, clock=lambda: now, daily_send_limit=50)["sent_level"] == "warning"
@@ -425,7 +425,7 @@ def test_boss_connector_dynamic_resolver_and_settings_routes(tmp_path: Path, mon
 
         activity = client.get("/api/settings/boss-activity/today")
         assert activity.status_code == 200
-        assert activity.json()["sent_limit"] == 100
+        assert activity.json()["sent_limit"] == 150
 
         # Reset CDP back to default
         reset_put = client.put("/api/settings/chrome-cdp", headers=headers, json={"cdp_url": ""})

@@ -22,6 +22,13 @@ ROOT = Path(__file__).resolve().parents[2]
 SCREENSHOT_FILES = (
     "docs/screenshots/01-overview.png",
     "docs/screenshots/02-board-batch-greeting.png",
+    "docs/screenshots/03-resume-workspace.png",
+    "docs/screenshots/04-review-detail.png",
+    "docs/screenshots/05-candidate-facts.png",
+    "docs/screenshots/06-mock-interview.png",
+)
+
+DEPRECATED_SCREENSHOT_FILES = (
     "docs/screenshots/03-job-workspace-drawer.png",
     "docs/screenshots/04-settings-chrome-guide.png",
 )
@@ -464,6 +471,9 @@ def test_screenshots_readme_and_third_party_notices_are_valid_and_desensitized()
             width, height = img.size
             assert img.format == "PNG", f"Expected PNG for {rel}, got {img.format}"
             assert width >= 800 and height >= 500, f"Screenshot {rel} too small: {width}x{height}"
+
+    for deprecated_rel in DEPRECATED_SCREENSHOT_FILES:
+        assert not (ROOT / deprecated_rel).exists(), f"Deprecated screenshot still present: {deprecated_rel}"
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     if (ROOT / "AGENTS.md").is_file():

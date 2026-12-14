@@ -67,7 +67,6 @@ function scoreBarWidth(score: number, key: string): string {
     <p v-else-if="error" class="error">{{ error }}</p>
     <section v-else-if="detail" class="detail">
       <div class="detail-hero">
-        <p class="snapshot-note">以下是本次精筛采用的冻结资料；不随当前资料更新。</p>
         <div class="hero-top">
           <h2>{{ detail.input_summary.job.title }}</h2>
           <el-tag :type="statusTagType(detail.status)">
@@ -80,8 +79,7 @@ function scoreBarWidth(score: number, key: string): string {
           · {{ detail.input_summary.job.salary }}
         </p>
         <p class="hero-time">
-          冻结时间：{{ formatDateTime(detail.created_at) }}
-          <template v-if="detail.finished_at"> · 完成时间：{{ formatDateTime(detail.finished_at) }}</template>
+          精筛时间：{{ formatDateTime(detail.finished_at || detail.created_at) }}
         </p>
       </div>
 
@@ -172,7 +170,7 @@ function scoreBarWidth(score: number, key: string): string {
       </template>
 
       <el-collapse v-model="jdCollapse" class="jd-collapse">
-        <el-collapse-item name="jd" title="岗位正文（冻结快照）">
+        <el-collapse-item name="jd" title="岗位正文">
           <p class="preserve-text">{{ detail.input_summary.job.jd_text || '本次未提供岗位正文' }}</p>
         </el-collapse-item>
       </el-collapse>
@@ -212,11 +210,6 @@ function scoreBarWidth(score: number, key: string): string {
 
 .detail-hero {
   background: #f8fbff;
-}
-
-.snapshot-note {
-  font-size: 12px;
-  color: #65738c;
 }
 
 .hero-top,

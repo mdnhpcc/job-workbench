@@ -191,4 +191,63 @@ describe('BossActivityBar', () => {
       unmount()
     }
   })
+
+  it('resets loading button cleanly when a silent event refresh overlaps a manual refresh', async () => {
+    vi.stubGlobal('window', createWindowMock())
+    const pendingResolvers: Array<(resp: Response) => void> = []
+    const makeOk = (sent: number) =>
+      new Response(JSON.stringify({
+        date: '2026-12-14',
+        list_used: 1,
+        list_limit: 60,
+        list_level: 'normal',
+        detail_used: 2,
+        detail_limit: 150,
+        detail_level: 'normal',
+        jobs_added_today: 2,
+        sent_today: sent,
+        sent_limit: 150,
+        sent_level: 'normal',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+
+    let call = 0
+    vi.stubGlobal('fetch', vi.fn(() => {
+      call++
+      if (call === 1) return Promise.resolve(makeOk(1))
+      return new Promise<Response>(resolve => {
+        pendingResolvers.push(resolve)
+      })
+    }))
+
+    const comp = clientComponent(BossActivityBar, barSource, 'BossActivityBar.vue')
+    const { root, unmount } = mount(h(comp))
+    try {
+      await vi.waitFor(() => {
+        expect(collectText(root)).toContain('已发送 1/150')
+      })
+
+      const refreshBtn = findByTag(root, 'button')[0]
+      refreshBtn.props.onClick()
+      await nextTick()
+      expect(refreshBtn.props.disabled).toBe(true)
+
+      // Trigger an overlapping silent refresh via BOSS_ACTIVITY_EVENT before manual request finishes
+      notifyBossActivityChanged()
+      await vi.waitFor(() => {
+        expect(pendingResolvers.length).toBe(2)
+      })
+
+      // Resolve manual request first, then silent request second
+      pendingResolvers[0](makeOk(2))
+      await nextTick()
+      pendingResolvers[1](makeOk(3))
+
+      await vi.waitFor(() => {
+        expect(collectText(root)).toContain('已发送 3/150')
+        expect(refreshBtn.props.disabled).toBe(false)
+      })
+    } finally {
+      unmount()
+    }
+  })
 })

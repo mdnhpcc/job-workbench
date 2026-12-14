@@ -540,8 +540,10 @@ class ReviewRepository:
             preference = connection.execute("SELECT id FROM job_preference_versions ORDER BY seq DESC LIMIT 1").fetchone()
             rows = connection.execute(
                 """SELECT r.*,j.stable_job_id,j.title,j.company,j.availability,j.normalized_url,j.current_detail_version_id,j.current_preparation_id,
+                p.payload_json AS prep_payload_json,
                 (SELECT rf.error_code FROM review_items rf WHERE rf.job_id=r.job_id AND rf.status='failed' AND rf.finished_at>r.finished_at ORDER BY rf.finished_at DESC,rf.id DESC LIMIT 1) AS latest_failure
                 FROM review_items r JOIN jobs j ON j.id=r.job_id
+                LEFT JOIN shared_jd_preparations p ON p.id=j.current_preparation_id
                 WHERE r.status=?
                 AND r.id=(SELECT rs.id FROM review_items rs WHERE rs.job_id=r.job_id AND rs.status IN ('success','early_exit') ORDER BY rs.finished_at DESC,rs.id DESC LIMIT 1)""",
                 (target_item_status,),
@@ -599,6 +601,23 @@ class ReviewRepository:
                 frozen_input = json.loads(str(row["input_payload_json"] or "{}"))
             except (ValueError, TypeError):
                 frozen_input = {}
+            prep_payload: dict[str, Any] = {}
+            if row["prep_payload_json"]:
+                try:
+                    parsed_prep = json.loads(str(row["prep_payload_json"]))
+                    if isinstance(parsed_prep, dict):
+                        prep_payload = parsed_prep
+                except (ValueError, TypeError):
+                    prep_payload = {}
+            job_meta = frozen_input.get("job_meta", {}) if isinstance(frozen_input, dict) else {}
+            job_data = frozen_input.get("job", {}) if isinstance(frozen_input, dict) else {}
+
+            def _clean_meta(value: object) -> str:
+                text = str(value or "").strip()
+                return "" if text.lower() == "unknown" else text
+
+            city = _clean_meta(prep_payload.get("city")) or _clean_meta(job_meta.get("city") if isinstance(job_meta, dict) else "") or _clean_meta(job_data.get("city") if isinstance(job_data, dict) else "")
+            salary = _clean_meta(prep_payload.get("salary")) or _clean_meta(job_meta.get("salary") if isinstance(job_meta, dict) else "") or _clean_meta(job_data.get("salary") if isinstance(job_data, dict) else "")
             prefs_data = frozen_input.get("preferences", {}) if isinstance(frozen_input, dict) else {}
             if review["decision_type"] == "full":
                 bottom_rules = {
@@ -629,7 +648,7 @@ class ReviewRepository:
             values.append(
                 {
                     "review_item_id": int(row["id"]), "job_id": int(row["job_id"]), "job_ref": row["stable_job_id"],
-                    "title": row["title"], "company": row["company"], "reviewed_at": row["finished_at"],
+                    "title": row["title"], "company": row["company"], "city": city, "salary": salary, "reviewed_at": row["finished_at"],
                     "availability": row["availability"],
                     "detail_url": str(row["normalized_url"] or ""),
                     "review": review, "projection": projection, "latest_failure": row["latest_failure"],

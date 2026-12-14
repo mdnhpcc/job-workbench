@@ -38,29 +38,31 @@ describe('Stage 5B-4C send recovery, collapsible SendQueue, zero long hashes, an
     expect(sendStepStatusLabel(undefined)).toBe('未知状态')
   })
 
-  it('renders SendQueue collapsed by default when healthy and wires auto-expand, popconfirm abandon, formatted timestamps, and localized step statuses', async () => {
+  it('hides SendQueue completely when no attention tasks exist and wires attention-only filtering, popconfirm abandon, formatted timestamps, and localized step statuses', async () => {
     const app = createSSRApp(SendQueue)
     app.provide(ID_INJECTION_KEY, { prefix: 600, current: 0 })
     const html = await renderToString(app)
 
-    expect(html).toContain('发送记录与队列')
-    expect(html).toContain('近期 0 条记录 · 无异常')
-    expect(html).toContain('展开')
-    expect(html).toContain('aria-expanded="false"')
+    expect(html).not.toContain('send-queue')
+    expect(html).not.toContain('发送记录与队列')
     expect(html).not.toContain('queue-body')
 
     const parsed = parse(sendQueueSource)
     const template = parsed.descriptor.template?.content ?? ''
     const script = parsed.descriptor.scriptSetup?.content ?? ''
 
-    // Auto-expand status set covers all abnormal/active statuses
+    // Attention status set filters out sent/cancelled before fetching batch summaries
     expect(script).toContain("'running'")
     expect(script).toContain("'pending'")
     expect(script).toContain("'paused'")
     expect(script).toContain("'interrupted'")
     expect(script).toContain("'failed'")
     expect(script).toContain("'needs_review'")
+    expect(script).toContain('ATTENTION_STATUSES.has(item.status)')
+    expect(script).toContain('batchIds.length ? await Promise.all')
     expect(script).toContain('userToggled')
+    expect(template).toContain('v-if="hasAttention || error"')
+    expect(template).toContain('待处理发送任务')
 
     // Cancellable statuses allow pending/failed/interrupted/paused and strictly exclude sent/running/needs_review/cancelled
     const cancellableBlock = script.slice(

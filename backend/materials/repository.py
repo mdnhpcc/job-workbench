@@ -343,6 +343,7 @@ class MaterialRepository:
         parent_resume_version_id: str | None = None,
         layout: dict | None = None,
         frozen_override: dict | None = None,
+        initial_status: str = "pending",
     ) -> dict[str, Any]:
         item = self._prepared(
             job_id,
@@ -354,6 +355,7 @@ class MaterialRepository:
             parent_resume_version_id=parent_resume_version_id,
             layout=layout,
             frozen_override=frozen_override,
+            initial_status=initial_status,
         )
         try:
             with transaction(self.path) as cx:
@@ -786,6 +788,12 @@ class MaterialRepository:
             and int(row["detail_version_id"]) == int(job["current_detail_version_id"] or 0)
             and int(row["preparation_id"]) == int(job["current_preparation_id"] or 0)
         )
+
+    def latest_profile_version_ids(self) -> tuple[str | None, str | None]:
+        with connect(self.path) as cx:
+            fact = cx.execute("SELECT id FROM candidate_fact_versions ORDER BY seq DESC LIMIT 1").fetchone()
+            pref = cx.execute("SELECT id FROM job_preference_versions ORDER BY seq DESC LIMIT 1").fetchone()
+        return (str(fact["id"]) if fact else None, str(pref["id"]) if pref else None)
 
     def latest_greeting_for_job(self, job_id: int) -> dict[str, Any] | None:
         with connect(self.path) as cx:

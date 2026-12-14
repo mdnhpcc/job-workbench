@@ -20,6 +20,7 @@ from backend.materials.contract import (
     GreetingChoice,
     ResumeChoice,
     _validate_resume,
+    extract_user_allowed_urls,
     greeting_review,
     validate_greeting_evidence,
     validate_greeting_only,
@@ -539,7 +540,7 @@ class MaterialService:
                 self.repository.finish(row["id"], correction_count)
                 return "failed", ""
             validate_greeting_evidence(choice.text, choice.evidence_ids, frozen["candidate_facts"])
-            status, _ = greeting_review(choice.text)
+            status, _ = greeting_review(choice.text, allowed_urls=extract_user_allowed_urls(frozen))
             self.repository.publish_greeting(
                 row["id"],
                 None,
@@ -839,7 +840,7 @@ class MaterialService:
                     evidence = greeting_choice.evidence_ids
                     parent = None
                 validate_greeting_evidence(text, evidence, frozen["candidate_facts"])
-                status, _ = greeting_review(text)
+                status, _ = greeting_review(text, allowed_urls=extract_user_allowed_urls(frozen))
                 self.repository.publish_greeting(
                     row["id"],
                     resume_version["id"] if resume_version else None,
@@ -1009,7 +1010,7 @@ class MaterialService:
             validate_greeting_evidence(text, evidence, request["frozen_input"]["candidate_facts"])
         except ContractError as exc:
             raise MaterialIntegrityError(exc.codes[0]) from exc
-        status, _ = greeting_review(text)
+        status, _ = greeting_review(text, allowed_urls=extract_user_allowed_urls(request["frozen_input"]))
         return self.repository.publish_greeting(request_id, resume_id, text, evidence, status, "manual", expected)
 
     def regenerate_greeting(
@@ -1019,6 +1020,57 @@ class MaterialService:
         expected: str | None,
     ) -> dict[str, Any]:
         request, _ = self._greeting_context(request_id, resume_id, expected)
+        run_mode = "production" if self.mode == "production" else "fake"
+        source_mode = "model" if self.mode == "production" else "fake"
+        latest_fact_id, latest_pref_id = self.repository.latest_profile_version_ids()
+        profile_updated = (
+            (latest_fact_id is not None and str(latest_fact_id) != str(request.get("fact_version_id") or ""))
+            or (latest_pref_id is not None and str(latest_pref_id) != str(request.get("preference_version_id") or ""))
+        )
+        if profile_updated:
+            pref_changed = latest_pref_id is not None and str(latest_pref_id) != str(request.get("preference_version_id") or "")
+            greeting_pref_override = "" if pref_changed else str((request.get("frozen_input") or {}).get("greeting_preference") or "")
+            fresh_request = self.repository.create_request(
+                int(request["job_id"]),
+                None,
+                greeting_pref_override,
+                mode=run_mode,
+                request_kind="greeting",
+                parent_request_id=request_id,
+                initial_status="running",
+            )
+            fresh_id = fresh_request["id"]
+            fresh_frozen = fresh_request["frozen_input"]
+            correction_count = 0
+            try:
+                choice, correction_count, errs, _ = self._invoke_greeting(fresh_frozen, fresh_id)
+            except ModelProviderError as exc:
+                self.repository.mark_part_failure(fresh_id, "greeting", exc.code)
+                self.repository.finish(fresh_id, correction_count)
+                raise MaterialIntegrityError(exc.code) from exc
+            except Exception as exc:
+                code = self._error_code(exc)
+                self.repository.mark_part_failure(fresh_id, "greeting", code)
+                self.repository.finish(fresh_id, correction_count)
+                raise MaterialIntegrityError(code) from exc
+            if choice is None:
+                code = errs[0] if errs else "GREETING_OUTPUT_INVALID"
+                self.repository.mark_part_failure(fresh_id, "greeting", code)
+                self.repository.finish(fresh_id, correction_count)
+                raise MaterialIntegrityError(code)
+            status, _ = greeting_review(choice.text, allowed_urls=extract_user_allowed_urls(fresh_frozen))
+            published = self.repository.publish_greeting(
+                fresh_id,
+                None,
+                choice.text,
+                choice.evidence_ids,
+                status,
+                source_mode,
+                None,
+            )
+            self.repository.finish(fresh_id, correction_count)
+            return published
+
         frozen = request["frozen_input"]
         try:
             choice, _, errs, _ = self._invoke_greeting(frozen, request_id)
@@ -1026,8 +1078,7 @@ class MaterialService:
             raise MaterialIntegrityError(exc.code) from exc
         if choice is None:
             raise MaterialIntegrityError(errs[0] if errs else "GREETING_OUTPUT_INVALID")
-        status, _ = greeting_review(choice.text)
-        source_mode = "model" if self.mode == "production" else "fake"
+        status, _ = greeting_review(choice.text, allowed_urls=extract_user_allowed_urls(frozen))
         return self.repository.publish_greeting(
             request_id,
             resume_id,

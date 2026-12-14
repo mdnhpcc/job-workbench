@@ -5,6 +5,9 @@ import { ElButton, ElCard, ElEmpty, ElMessage, ElPagination, ElSkeleton } from '
 import { boardPage, createLatestRequestGate, reviewItem, type BoardStatus, type FollowupBoard } from '../api/reviews'
 import { createMaterialBatch, materialConfig } from '../api/materials'
 import { getOverviewSummary } from '../api/overview'
+import BoardBatchProgress from '../components/board/BoardBatchProgress.vue'
+import { createBoardBatchController } from '../components/board/boardBatchController'
+import { createBoardMonitorController } from '../components/board/boardMonitorController'
 import BoardToolbar from '../components/board/BoardToolbar.vue'
 import BoardJobCard from '../components/board/BoardJobCard.vue'
 import JobNoteDialog from '../components/board/JobNoteDialog.vue'
@@ -12,8 +15,7 @@ import ReviewDetailDrawer from '../components/reviews/ReviewDetailDrawer.vue'
 import JobWorkspaceDrawer, { type WorkspaceTab } from '../components/board/JobWorkspaceDrawer.vue'
 import SendQueue from '../components/sending/SendQueue.vue'
 import { approveSending, runSendingBatch, sendingConfig, setFollowup } from '../api/sending'
-import { addCompanyBlacklist, getSendingPolicy, notifyBossActivityChanged, saveJobNote, type JobNote, type SendingPolicyResponse } from '../api/settings'
-import { getChatReplies, scanChatReplies, type ChatRepliesState } from '../api/monitoring'
+import { addCompanyBlacklist, notifyBossActivityChanged, saveJobNote, type JobNote } from '../api/settings'
 import {
   applyOptimisticCompanyBlacklist,
   applyOptimisticNotePatch,
@@ -22,9 +24,6 @@ import {
   captureBoardSnapshot,
   createReviewDetailController,
   formatBoardEmptyDescription,
-  formatMonitorStatus,
-  formatScanNotice,
-  formatSendWindowStatus,
   loadInitialBoardState,
   normalizedCompanyKey,
   parseFocusQuery,
@@ -46,11 +45,11 @@ const search = ref(initialBoardState.search)
 const sort = ref(initialBoardState.sort)
 const status = ref<BoardStatus>(initialBoardState.status)
 const focusedJobId = ref<number | null>(parseFocusQuery(route.query.focus))
-const page = ref(1)
+const page = ref(initialBoardState.page)
 const pageSize = ref(initialBoardState.pageSize)
 
-watch([status, search, sort, pageSize], ([nextStatus, nextSearch, nextSort, nextPageSize]) => {
-  saveBoardViewState({ status: nextStatus, search: nextSearch, sort: nextSort, pageSize: nextPageSize })
+watch([status, search, sort, page, pageSize], ([nextStatus, nextSearch, nextSort, nextPage, nextPageSize]) => {
+  saveBoardViewState({ status: nextStatus, search: nextSearch, sort: nextSort, page: nextPage, pageSize: nextPageSize })
 })
 const loading = ref(false)
 const error = ref('')
@@ -65,11 +64,7 @@ const sendBusy = ref(false)
 const queueKey = ref(0)
 const sendMode = ref<'disabled' | 'fixture' | 'production'>('disabled')
 const sendModeMessage = ref('运行模式：已禁用。发送适配器已禁用。')
-const sendingPolicy = ref<SendingPolicyResponse | null>(null)
 const materialMode = ref<'disabled' | 'fixture' | 'production'>('disabled')
-const monitorState = ref<ChatRepliesState | null>(null)
-const scanningReplies = ref(false)
-const scanNotice = ref<{ type: 'success' | 'warning' | 'error'; title: string } | null>(null)
 const blacklistingCompanies = ref(new Set<string>())
 const reviewDetail = createReviewDetailController(reviewItem)
 const workspace = reactive<{
@@ -85,9 +80,6 @@ const noteDialog = reactive<{
   error: string
 }>({ open: false, job: null, draft: '', saving: false, error: '' })
 
-const sendWindowStatusText = computed(() => formatSendWindowStatus(sendingPolicy.value))
-const chatReplies = computed(() => monitorState.value?.replies_by_job ?? {})
-const monitorStatusText = computed(() => formatMonitorStatus(monitorState.value))
 const emptyStateDescription = computed(() => formatBoardEmptyDescription(search.value, status.value))
 const workspaceJob = computed(() =>
   workspace.snapshot ? (data.value?.items.find(item => item.job_id === workspace.snapshot?.job_id) ?? workspace.snapshot) : null,
@@ -111,8 +103,8 @@ async function refreshStatusCounts() {
   if (overview?.funnel?.status_counts) statusCounts.value = overview.funnel.status_counts
 }
 
-function load() {
-  loading.value = true
+function load(silent = false) {
+  if (!silent) loading.value = true
   const [reqSearch, reqSort, reqStatus, reqSize] = [search.value, sort.value, status.value, pageSize.value]
   let reqPage = page.value
   return gate.run(async () => {
@@ -124,6 +116,22 @@ function load() {
     }
   })
 }
+
+const batchCtrl = createBoardBatchController({
+  onMaterialComplete: jobIds => {
+    for (const jobId of jobIds) bumpMaterialTick(jobId)
+    void refreshStatusCounts()
+    void load(true)
+  },
+  onSendCountIncrease: () => notifyBossActivityChanged(),
+})
+
+const monitor = createBoardMonitorController({
+  getSendMode: () => sendMode.value,
+  clearError: () => { error.value = '' },
+  onRefreshBoard: () => load(true),
+  onRefreshCounts: refreshStatusCounts,
+})
 
 function resetSelection(clearData = true) {
   selected.value = []
@@ -147,7 +155,7 @@ watch(() => route.query, query => {
 
 onMounted(async () => {
   const queryStatus = parseStatusQuery(route.query.status)
-  if (queryStatus) status.value = queryStatus
+  if (queryStatus && queryStatus !== status.value) { status.value = queryStatus; page.value = 1 }
   focusedJobId.value = parseFocusQuery(route.query.focus)
   void refreshStatusCounts()
   void load()
@@ -159,27 +167,8 @@ onMounted(async () => {
     error.value = value instanceof Error ? value.message : '发送模式读取失败'
   }
   materialMode.value = await materialConfig().then(c => c.mode).catch(() => 'disabled')
-  sendingPolicy.value = await getSendingPolicy().catch(() => null)
-  monitorState.value = await getChatReplies().catch(() => null)
+  await monitor.init()
 })
-
-async function refreshReplies() {
-  if (sendMode.value === 'disabled' || scanningReplies.value) return
-  scanningReplies.value = true; error.value = ''; scanNotice.value = null
-  try {
-    const result = await scanChatReplies()
-    monitorState.value = result
-    if (result.scan_result) scanNotice.value = formatScanNotice(result.scan_result)
-    void refreshStatusCounts()
-    await load()
-    monitorState.value = await getChatReplies().catch(() => monitorState.value)
-  } catch (value) {
-    scanNotice.value = { type: 'error', title: value instanceof Error ? value.message : '刷新 HR 回复失败' }
-    monitorState.value = await getChatReplies().catch(() => monitorState.value)
-  } finally {
-    scanningReplies.value = false
-  }
-}
 
 const bumpMaterialTick = (jobId: number) => { materialTicks.value[jobId] = (materialTicks.value[jobId] ?? 0) + 1 }
 const handleDrawerUpdated = (jobId: number) => { bumpMaterialTick(jobId); void load() }
@@ -195,7 +184,9 @@ async function batch(requestKind: MaterialRequestKind = 'both') {
     for (const item of created) { batchedMaterials.value[item.job_id] = item.id; bumpMaterialTick(item.job_id) }
     const createdJobs = new Set(created.map(item => item.job_id))
     selected.value = selected.value.filter(jobId => !createdJobs.has(jobId))
-    batchMessage.value = `已将 ${created.length} 个岗位加入「${materialRequestKindLabel(requestKind)}」队列`
+    const label = materialRequestKindLabel(requestKind)
+    if (created.length) batchCtrl.trackMaterials(label, created.map(item => item.id), created.map(item => item.job_id))
+    else batchMessage.value = `已将 0 个岗位加入「${label}」队列`
   } catch (value) {
     error.value = value instanceof Error ? materialErrorLabel(value.message) : '批量入队失败'
   } finally {
@@ -221,19 +212,23 @@ const toggleApproval = (item: BoardItem & { followup: Followup }, checked: boole
 async function confirmBatch() {
   const items = Object.values(approved.value).map(item => ({ ...item, send_images: false }))
   if (!items.length || sendMode.value === 'disabled') return
-  sendBusy.value = true; error.value = ''
+  sendBusy.value = true; batchMessage.value = ''; error.value = ''
+  let finishTracking: (() => Promise<void>) | null = null
   try {
     const tasks = await approveSending(items)
+    finishTracking = batchCtrl.startSending(tasks[0].batch_id, tasks.length)
     await runSendingBatch(tasks[0].batch_id)
-    approved.value = {}; batchMessage.value = `已确认 ${tasks.length} 岗并执行发送步骤`
-    queueKey.value++; notifyBossActivityChanged(); void refreshStatusCounts(); void load()
+    approved.value = {}
   } catch (value) {
     error.value = value instanceof Error ? value.message : '批量确认失败'
-    queueKey.value++; notifyBossActivityChanged()
   } finally {
+    if (finishTracking) await finishTracking()
+    queueKey.value++; notifyBossActivityChanged(); void refreshStatusCounts(); void load(true)
     sendBusy.value = false
   }
 }
+
+function handleQueueUpdated() { notifyBossActivityChanged(); void refreshStatusCounts(); void load(true) }
 
 function handleDrawerSent() {
   const jobId = workspaceJob.value?.job_id
@@ -319,7 +314,7 @@ async function saveNoteDialog(clear = false) {
   }
 }
 
-onBeforeUnmount(() => { gate.invalidate(); reviewDetail.dispose() })
+onBeforeUnmount(() => { monitor.dispose(); batchCtrl.dispose(); gate.invalidate(); reviewDetail.dispose() })
 </script>
 
 <template>
@@ -328,10 +323,15 @@ onBeforeUnmount(() => { gate.invalidate(); reviewDetail.dispose() })
       v-model:status="status" v-model:search="search" v-model:sort="sort"
       :status-counts="statusCounts" :data="data" :selected-count="selected.length" :approved-count="Object.keys(approved).length"
       :material-mode="materialMode" :send-mode="sendMode" :send-mode-message="sendModeMessage"
-      :batching="batching" :send-busy="sendBusy" :scanning-replies="scanningReplies"
-      :sending-policy="sendingPolicy" :send-window-status-text="sendWindowStatusText" :monitor-status-text="monitorStatusText"
-      :error="error" :safety-alert="monitorState?.safety_alert ?? ''" :scan-notice="scanNotice" :batch-message="batchMessage"
-      @change="change" @batch="batch" @confirm-batch="confirmBatch" @refresh-replies="refreshReplies"
+      :batching="batching" :send-busy="sendBusy" :scanning-replies="monitor.scanningReplies.value"
+      :sending-policy="monitor.sendingPolicy.value" :send-window-status-text="monitor.sendWindowStatusText.value" :monitor-status-text="monitor.monitorStatusText.value"
+      :error="error" :safety-alert="monitor.monitorState.value?.safety_alert ?? ''" :scan-notice="monitor.scanNotice.value" :batch-message="batchMessage"
+      @change="change" @batch="batch" @confirm-batch="confirmBatch" @refresh-replies="monitor.refreshReplies"
+    />
+    <BoardBatchProgress
+      v-if="batchCtrl.progress.value"
+      :progress="batchCtrl.progress.value"
+      @dismiss="batchCtrl.dismiss"
     />
     <div v-if="loading && !data" class="board-skeleton" aria-label="看板加载中">
       <div v-for="n in 3" :key="n" class="job-card skeleton-card"><el-skeleton :rows="4" animated /></div>
@@ -353,7 +353,7 @@ onBeforeUnmount(() => { gate.invalidate(); reviewDetail.dispose() })
       :approved="Boolean(approved[item.job_id])" :send-disabled="sendMode === 'disabled'"
       :changing-followup="changingFollowups.has(item.job_id)"
       :blacklisting="blacklistingCompanies.has(item.company)"
-      :hr-replies="chatReplies[String(item.job_id)] ? [chatReplies[String(item.job_id)]] : []"
+      :hr-replies="monitor.chatReplies.value[String(item.job_id)] ? [monitor.chatReplies.value[String(item.job_id)]] : []"
       @toggle="toggle" @toggle-approval="toggleApproval" @open-review-detail="reviewDetail.openDetail" @open-workspace="openWorkspaceDrawer"
       @open-note="openNoteDialog" @change-status="changeStatus" @blacklist-company="blacklistCompany"
     />
@@ -362,7 +362,7 @@ onBeforeUnmount(() => { gate.invalidate(); reviewDetail.dispose() })
       :total="data.total" :page-sizes="[10, 20]" :page-size="pageSize" :current-page="page"
       @current-change="changePage" @size-change="changePageSize"
     />
-    <SendQueue :key="queueKey" />
+    <SendQueue :key="queueKey" @updated="handleQueueUpdated" />
     <ReviewDetailDrawer
       :model-value="reviewDetail.open.value" :loading="reviewDetail.loading.value"
       :error="reviewDetail.error.value" :detail="reviewDetail.detail.value"
