@@ -212,15 +212,18 @@ def test_native_list_scroll_and_detail_share_the_configured_multiplier(monkeypat
     assert ranges == [(2, 5), (2, 5), (4, 10)]
     list_wait = (2 if endpoint == "min" else 5) * multiplier
     detail_wait = (4 if endpoint == "min" else 10) * multiplier
-    detail_deadline = 2 * list_wait + 22 * multiplier
+    list_budget = max(30.0, 20 * multiplier)
+    detail_budget = max(30.0, 22 * multiplier)
+    detail_open_at = 2 * list_wait + detail_wait
+    detail_deadline = detail_open_at + detail_budget
     assert events == [
-        ("list open", list_wait, 20 * multiplier),
-        ("list scroll", 2 * list_wait, list_wait + 20 * multiplier),
-        ("detail open", 2 * list_wait + detail_wait, detail_deadline),
-        ("detail read", 2 * list_wait + detail_wait + 4 * multiplier, detail_deadline),
+        ("list open", list_wait, list_wait + list_budget),
+        ("list scroll", 2 * list_wait, 2 * list_wait + list_budget),
+        ("detail open", detail_open_at, detail_deadline),
+        ("detail read", detail_open_at + 4 * multiplier, detail_deadline),
     ]
     if endpoint == "max":
-        assert detail_deadline - clock.now == 8 * multiplier
+        assert detail_deadline - clock.now == detail_budget - 4 * multiplier
 
 
 def test_native_detail_stops_polling_at_original_attempt_deadline(monkeypatch, synthetic_clock):
@@ -229,12 +232,14 @@ def test_native_detail_stops_polling_at_original_attempt_deadline(monkeypatch, s
     polls = []
 
     def rpc(_worker, operation, params, deadline):
-        assert clock.now < deadline == 22
+        assert clock.now < deadline
         if operation == "navigate":
+            assert deadline == 40.0
             return None
         if params["script"] == SAFETY_SCRIPT:
             return ""
         assert params["script"] == DETAIL_EXTRACT_SCRIPT
+        assert deadline == 40.0
         polls.append(clock.now)
         return {"raw_text": "等待内容", "acquired_at": "TEST ONLY"}
 
@@ -242,7 +247,7 @@ def test_native_detail_stops_polling_at_original_attempt_deadline(monkeypatch, s
     monkeypatch.setattr(native_cdp.NativeChromeConnector, "_rpc", rpc)
     with pytest.raises(TimeoutError, match="BOSS_PAGE_TIMEOUT"):
         connector.detail("synthetic")
-    assert clock.now == 22 and polls[0] == 14 and polls[-1] < 22
+    assert clock.now == 40.0 and polls[0] == 14 and polls[-1] < 40.0
 
 
 @pytest.mark.parametrize("phase", ["list", "detail"])

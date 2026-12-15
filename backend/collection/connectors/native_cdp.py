@@ -13,7 +13,7 @@ import subprocess
 import threading
 import time
 from datetime import datetime, timezone
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from backend.collection.connectors.boss import (
     DETAIL_EXTRACT_SCRIPT, LIST_END_SCRIPT, LIST_EXTRACT_SCRIPT, SAFETY_SCRIPT, SCROLL_LIST_SCRIPT,
@@ -68,6 +68,18 @@ class ContextDestroyed(RuntimeError):
     pass
 
 
+class CollectionStopped(RuntimeError):
+    """Task was explicitly paused/stopped while an operation was in progress."""
+
+
+class DetailPageTimeoutError(RuntimeError):
+    """Recoverable per-job timeout on the dedicated detail tab."""
+
+    def __init__(self, reason: str = "detail_navigate_timeout"):
+        self.reason = reason
+        super().__init__(reason)
+
+
 class JobUnavailableError(RuntimeError):
     """Non-terminal per-job unavailability (closed, not found, or home redirect)."""
 
@@ -118,21 +130,85 @@ def verified_node(project_root: Path = PROJECT_ROOT, manifest_path: Path | None 
         raise ValueError('NODE_ENVIRONMENT_INVALID') from exc
 
 
+def close_preserved_target(cdp_url: str, target_id: str, *, _test_origin: str | None = None) -> bool:
+    """Best-effort cleanup for a previously preserved collection list tab."""
+    if not isinstance(target_id, str) or not target_id.strip():
+        return False
+    try:
+        clean_cdp = _endpoint(cdp_url)
+        clean_origin = _endpoint(_test_origin) if _test_origin else None
+        binary = verified_node()
+        runtime = guarded_project_path(PROJECT_ROOT, Path(__file__).with_name('native_cdp_runtime.mjs'))
+    except Exception:
+        return False
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('NODE_', 'NPM_', 'UV_'))}
+    payload = (
+        json.dumps(
+            {
+                'id': 1,
+                'op': 'close_target',
+                'params': {'cdp_url': clean_cdp, 'target_id': target_id.strip(), 'test_origin': clean_origin},
+            },
+            ensure_ascii=False,
+        )
+        + '\n'
+    ).encode('utf-8')
+    process = None
+    try:
+        process = subprocess.Popen(
+            [str(binary), str(runtime)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            cwd=PROJECT_ROOT,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        stdout_data, _ = process.communicate(input=payload, timeout=4.5)
+        for raw_line in stdout_data.splitlines():
+            try:
+                parsed = json.loads(raw_line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(parsed, dict) and parsed.get('id') == 1:
+                if 'error' in parsed:
+                    return False
+                if isinstance(parsed.get('result'), dict):
+                    return bool(parsed['result'].get('closed'))
+        return False
+    except Exception:
+        if process is not None and process.poll() is None:
+            try:
+                process.kill()
+                process.wait(timeout=1)
+            except Exception:
+                pass
+        return False
+
+
 class NativeChromeConnector:
     """Python owns one verified Node child; Node owns only its collection tab."""
 
     paces_requests = True
 
     def __init__(self, cdp_url: str, *, delay_multiplier: float = 1.5, stopped=None,
-                 _test_origin: str | None = None):
+                 _test_origin: str | None = None, reuse_target_id: str | None = None,
+                 initial_list_search: str | None = None, initial_list_parameters: dict[str, str | int] | None = None,
+                 initial_loaded_ids: set[str] | None = None):
         self.cdp_url = _endpoint(cdp_url)
         self._origin = _endpoint(_test_origin) if _test_origin else 'https://www.zhipin.com'
         self._test_origin = _test_origin
         if not math.isfinite(delay_multiplier) or not 1 <= delay_multiplier <= 5:
             raise ValueError('INVALID_DELAY_MULTIPLIER')
         self._delay_multiplier = delay_multiplier
-        self._list_timeout = 20 * delay_multiplier
-        self._detail_timeout = 22 * delay_multiplier
+        self._list_timeout = max(30.0, 20 * delay_multiplier)
+        self._detail_timeout = max(30.0, 22 * delay_multiplier)
+        self._reuse_target_id = reuse_target_id.strip() if isinstance(reuse_target_id, str) and reuse_target_id.strip() else None
+        self._initial_list_search = initial_list_search
+        self._initial_list_parameters = dict(initial_list_parameters) if initial_list_parameters else None
+        self._initial_loaded_ids = set(initial_loaded_ids or ())
+        self.reused_list_tab = False
+        self.preserve_list_tab = False
         self.actions: list[str] = []
         self._requests: deque[str] = deque(maxlen=REQUEST_SAMPLE_LIMIT)
         self._blocked_requests: deque[str] = deque(maxlen=REQUEST_SAMPLE_LIMIT)
@@ -160,8 +236,42 @@ class NativeChromeConnector:
         self._phase = 'list'
         self._detail_worker = None
         self._list_search = None
+        self._list_parameters: dict[str, str | int] | None = None
         self._loaded_ids: set[str] = set()
         self.list_state = "not_started"
+
+    @staticmethod
+    def _reused_url_matches(current_url: str, expected_params: dict[str, str | int] | None) -> bool:
+        if not current_url or not expected_params:
+            return False
+        parsed = urlsplit(current_url)
+        if parsed.path not in {'/web/geek/job', '/web/geek/jobs'}:
+            return False
+        actual = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        return all(actual.get(str(k)) == str(v) for k, v in expected_params.items())
+
+    @property
+    def can_preserve_list_tab(self) -> bool:
+        return bool(
+            not self._closed
+            and self.terminal_error is None
+            and self.first_signal is None
+            and self.cleanup_error is None
+            and self._owned_target_id
+            and self._list_search is not None
+        )
+
+    def preserved_tab_snapshot(self) -> dict | None:
+        if not self.can_preserve_list_tab:
+            return None
+        return {
+            'cdp_url': self.cdp_url,
+            'target_id': self._owned_target_id,
+            'list_search': self._list_search,
+            'list_parameters': dict(self._list_parameters) if self._list_parameters else None,
+            'loaded_ids': set(self._loaded_ids),
+            '_test_origin': self._test_origin,
+        }
 
     @property
     def requests(self) -> list[str]:
@@ -181,13 +291,13 @@ class NativeChromeConnector:
 
     def __enter__(self):
         if self._stopped():
-            raise RuntimeError('COLLECTION_STOPPED')
+            raise CollectionStopped('COLLECTION_STOPPED')
         binary = verified_node()
         runtime = guarded_project_path(PROJECT_ROOT, Path(__file__).with_name('native_cdp_runtime.mjs'))
         # Node injection knobs must not affect the controlled runtime.
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('NODE_', 'NPM_', 'UV_'))}
         if self._stopped():
-            raise RuntimeError('COLLECTION_STOPPED')
+            raise CollectionStopped('COLLECTION_STOPPED')
         self._process = subprocess.Popen(
             [str(binary), str(runtime)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, env=env, cwd=PROJECT_ROOT,
@@ -263,7 +373,18 @@ class NativeChromeConnector:
         self._reader.start()
         self._writer.start()
         try:
-            self._rpc('init', {'cdp_url': self.cdp_url, 'test_origin': self._test_origin}, time.monotonic() + 15)
+            init_params = {'cdp_url': self.cdp_url, 'test_origin': self._test_origin}
+            if self._reuse_target_id:
+                init_params['reuse_target_id'] = self._reuse_target_id
+            init_result = self._rpc('init', init_params, time.monotonic() + 15)
+            if isinstance(init_result, dict) and init_result.get('reused') is True:
+                current_url = str(init_result.get('current_url') or '')
+                if self._reused_url_matches(current_url, self._initial_list_parameters):
+                    self.reused_list_tab = True
+                    self._list_search = self._initial_list_search
+                    self._list_parameters = dict(self._initial_list_parameters) if self._initial_list_parameters else None
+                    self._loaded_ids = set(self._initial_loaded_ids)
+                    self.actions.append('list_tab_reused')
             self.actions.extend(['cdp_connected', f'budgets:list={self._list_timeout:g},detail={self._detail_timeout:g},delay={self._delay_multiplier:g}'])
             return self
         except BaseException as exc:
@@ -299,6 +420,12 @@ class NativeChromeConnector:
             return self._exchange(op, params, deadline)
         except (ContextDestroyed, JobUnavailableError):
             raise
+        except CollectionStopped as exc:
+            try:
+                self.__exit__(type(exc), exc, exc.__traceback__)
+            except Exception:
+                exc.add_note('CDP_CLEANUP_UNCONFIRMED')
+            raise
         except BaseException as exc:
             failure = exc
             if isinstance(exc, Exception) and not isinstance(exc, SafetySignal):
@@ -327,11 +454,11 @@ class NativeChromeConnector:
         if self._closed:
             raise RuntimeError('CDP_DISCONNECTED')
         if self._stopped():
-            raise RuntimeError('COLLECTION_STOPPED')
+            raise CollectionStopped('COLLECTION_STOPPED')
         request_id = self._send(op, params)
         while True:
             if self._stopped():
-                raise RuntimeError('COLLECTION_STOPPED')
+                raise CollectionStopped('COLLECTION_STOPPED')
             if self._diagnostic_error:
                 raise RuntimeError(self._diagnostic_error)
             remaining = deadline - time.monotonic()
@@ -381,6 +508,7 @@ class NativeChromeConnector:
         detail_failure = None
         if self._detail_worker is not None:
             worker, self._detail_worker = self._detail_worker, None
+            worker.preserve_list_tab = False
             try:
                 worker.__exit__(exc_type, exc, traceback)
             except BaseException as failure:
@@ -391,10 +519,14 @@ class NativeChromeConnector:
                     self.first_signal = getattr(worker, 'first_signal', None)
                 # The list reader can still receive events during its own close.
                 # Keep the detail samples separate from that reader's windows.
-                self._detail_requests = worker.requests
-                self._detail_blocked_requests = worker.blocked_requests
-                self._detail_request_count = worker.request_count
-                self._detail_blocked_request_count = worker.blocked_request_count
+                self._detail_requests.extend(worker.requests)
+                self._detail_blocked_requests.extend(worker.blocked_requests)
+                self._detail_request_count += worker.request_count
+                self._detail_blocked_request_count += worker.blocked_request_count
+                if len(self._detail_requests) > REQUEST_SAMPLE_LIMIT:
+                    self._detail_requests = self._detail_requests[-REQUEST_SAMPLE_LIMIT:]
+                if len(self._detail_blocked_requests) > REQUEST_SAMPLE_LIMIT:
+                    self._detail_blocked_requests = self._detail_blocked_requests[-REQUEST_SAMPLE_LIMIT:]
                 if worker.cleanup_error:
                     self.cleanup_error = worker.cleanup_error
         if self._closed:
@@ -412,11 +544,19 @@ class NativeChromeConnector:
         process = self._process
         if process is None:
             return
+        keep_target = bool(
+            self.preserve_list_tab
+            and self.terminal_error is None
+            and self.first_signal is None
+            and self.cleanup_error is None
+            and self._owned_target_id
+            and not isinstance(exc, SafetySignal)
+        )
         close_id = None
         try:
             if process.poll() is None:
                 try:
-                    close_id = self._send('close', {})
+                    close_id = self._send('close', {'keep_target': True} if keep_target else {})
                 except RuntimeError:
                     pass
             end = time.monotonic() + 7
@@ -438,14 +578,18 @@ class NativeChromeConnector:
                 if process.poll() is not None and self._responses.empty() and not self._reader.is_alive():
                     break
             receipt = self.cleanup_receipt
+            expected_target_state = 'preserved' if keep_target else 'absent'
             valid = (isinstance(receipt, dict) and receipt.get('owned_closed') is True
                      and receipt.get('transport_closed') is True
-                     and ((receipt.get('state') == 'not_created' and receipt.get('target_id') is None and self._owned_target_id is None)
-                          or (receipt.get('state') == 'absent' and isinstance(receipt.get('target_id'), str)
+                     and ((receipt.get('state') == 'not_created' and receipt.get('target_id') is None and self._owned_target_id is None and not keep_target)
+                          or (receipt.get('state') == expected_target_state and isinstance(receipt.get('target_id'), str)
                               and receipt['target_id'] == self._owned_target_id)))
             if not valid or process.poll() != 0:
                 self.cleanup_error = 'CDP_CLEANUP_UNCONFIRMED'
-            self.actions.append('owned_closed:true' if valid else 'owned_closed:unconfirmed')
+            if keep_target and valid:
+                self.actions.append('owned_preserved:true')
+            else:
+                self.actions.append('owned_closed:true' if valid else 'owned_closed:unconfirmed')
         finally:
             if process.poll() is None:
                 process.kill()
@@ -470,7 +614,7 @@ class NativeChromeConnector:
 
     def _read(self, script, deadline, *, retry=True):
         if self._stopped():
-            raise RuntimeError('COLLECTION_STOPPED')
+            raise CollectionStopped('COLLECTION_STOPPED')
         if time.monotonic() >= deadline:
             raise TimeoutError('BOSS_PAGE_TIMEOUT')
         try:
@@ -481,7 +625,7 @@ class NativeChromeConnector:
             self._context_retry_used = True
             # Only this known read race, using the navigation's original budget.
             if interruptible_wait(min(.05, max(0, deadline - time.monotonic())), self._stopped):
-                raise RuntimeError('COLLECTION_STOPPED') from exc
+                raise CollectionStopped('COLLECTION_STOPPED') from exc
             return self._read(script, deadline, retry=False)
 
     def _safety(self, deadline):
@@ -497,7 +641,7 @@ class NativeChromeConnector:
         while time.monotonic() < end:
             self._safety(deadline)
             if interruptible_wait(min(.2, max(0, end - time.monotonic())), self._stopped):
-                raise RuntimeError('COLLECTION_STOPPED')
+                raise CollectionStopped('COLLECTION_STOPPED')
         self._safety(deadline)
 
     def _throttle(self, deadline, minimum=2.0, maximum=5.0):
@@ -513,14 +657,16 @@ class NativeChromeConnector:
     def list_batch(self, batch_number: int, search: dict) -> list[Card]:
         parameters = build_search_parameters(search, batch_number)
         signature = json.dumps(parameters, sort_keys=True)
-        deadline = time.monotonic() + self._list_timeout
         self._phase = 'list'
-        self._throttle(deadline)
+        throttle_deadline = time.monotonic() + (5.0 * self._delay_multiplier) + 8.0
+        self._throttle(throttle_deadline)
+        deadline = time.monotonic() + self._list_timeout
         initial = self._list_search != signature
         if initial:
             self._navigate(f'{self._origin}/web/geek/job?{urlencode(parameters)}', deadline)
             self.actions.append('list_navigate:initial')
             self._list_search = signature
+            self._list_parameters = dict(parameters)
             self._loaded_ids.clear()
         else:
             self._safety(deadline)
@@ -561,6 +707,43 @@ class NativeChromeConnector:
         self.actions.append('list_no_progress:end_unknown')
         return []
 
+    def _recycle_detail_worker(self) -> None:
+        worker, self._detail_worker = self._detail_worker, None
+        if worker is None:
+            return
+        worker.preserve_list_tab = False
+        try:
+            worker.__exit__()
+        except Exception:
+            pass
+        finally:
+            self.actions.extend('detail_worker:' + action for action in worker.actions)
+            worker_signal = getattr(worker, 'first_signal', None)
+            if isinstance(worker_signal, dict) and str(worker_signal.get('code', '')).startswith('SAFETY:'):
+                if self.first_signal is None:
+                    self.first_signal = worker_signal
+            if worker.cleanup_error and self.cleanup_error is None:
+                self.cleanup_error = worker.cleanup_error
+            self._detail_requests.extend(worker.requests)
+            self._detail_blocked_requests.extend(worker.blocked_requests)
+            self._detail_request_count += worker.request_count
+            self._detail_blocked_request_count += worker.blocked_request_count
+            if len(self._detail_requests) > REQUEST_SAMPLE_LIMIT:
+                self._detail_requests = self._detail_requests[-REQUEST_SAMPLE_LIMIT:]
+            if len(self._detail_blocked_requests) > REQUEST_SAMPLE_LIMIT:
+                self._detail_blocked_requests = self._detail_blocked_requests[-REQUEST_SAMPLE_LIMIT:]
+
+    def _raise_if_recycled_safety_or_cleanup_failed(self) -> None:
+        if isinstance(self.first_signal, dict):
+            code = str(self.first_signal.get('code', ''))
+            if code.startswith('SAFETY:') and code[7:] in SAFETY_CODES:
+                raise SafetySignal(code[7:])
+        if self.cleanup_error:
+            failure = ConnectorTerminalError('NATIVE_RUNTIME_ERROR', 'close')
+            failure.add_note(self.cleanup_error)
+            self.terminal_error = failure
+            raise failure
+
     def detail(self, stable_job_id: str) -> Detail:
         if not re.fullmatch(r'[A-Za-z0-9_-]+', stable_job_id):
             raise ValueError('INVALID_JOB_ID')
@@ -571,10 +754,20 @@ class NativeChromeConnector:
         if self._detail_worker is None:
             self._detail_worker = NativeChromeConnector(self.cdp_url, delay_multiplier=self._delay_multiplier,
                 stopped=lambda: self._stopped(), _test_origin=self._test_origin)
+            self._detail_worker._detail_timeout = self._detail_timeout
             self._detail_worker.__enter__()
         try:
             return self._detail_worker._detail_on_page(stable_job_id)
+        except CollectionStopped:
+            self._recycle_detail_worker()
+            self._raise_if_recycled_safety_or_cleanup_failed()
+            raise
         except ConnectorTerminalError as exc:
+            if exc.code in {'CDP_TIMEOUT', 'IPC_TIMEOUT'} and exc.operation == 'navigate':
+                self.actions.append(f'detail_navigate_timeout:{stable_job_id}')
+                self._recycle_detail_worker()
+                self._raise_if_recycled_safety_or_cleanup_failed()
+                raise DetailPageTimeoutError('detail_navigate_timeout') from None
             self.terminal_error = exc
             raise
 
@@ -582,9 +775,10 @@ class NativeChromeConnector:
         if not re.fullmatch(r'[A-Za-z0-9_-]+', stable_job_id):
             raise ValueError('INVALID_JOB_ID')
         self.actions.append(f'detail_navigate:{stable_job_id}')
-        deadline = time.monotonic() + self._detail_timeout
         self._phase = 'detail'
-        self._throttle(deadline, 4.0, 10.0)
+        throttle_deadline = time.monotonic() + (10.0 * self._delay_multiplier) + 8.0
+        self._throttle(throttle_deadline, 4.0, 10.0)
+        deadline = time.monotonic() + self._detail_timeout
         try:
             self._navigate(f'{self._origin}/job_detail/{stable_job_id}.html', deadline)
             settle = 4 * self._delay_multiplier

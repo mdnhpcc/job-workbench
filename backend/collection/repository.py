@@ -147,7 +147,7 @@ class CollectionRepository:
             "filtered": scalar("SELECT count(*) FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=? AND e.queue_status='skipped'"),
             "salary_filtered": scalar("SELECT count(*) FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=? AND e.queue_status='skipped' AND e.prefilter_reason='salary_rejected'"),
             "blacklist_filtered": scalar("SELECT count(*) FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=? AND e.queue_status='skipped' AND e.prefilter_reason='company_blacklisted'"),
-            "detail_failed": scalar("SELECT count(*) FROM collection_detail_attempts WHERE task_id=? AND status='failed'"),
+            "detail_failed": scalar("SELECT count(*) FROM collection_detail_attempts WHERE task_id=? AND status='failed' AND error NOT LIKE 'detail_filtered:%'"),
             "detail_unavailable": scalar("SELECT count(*) FROM collection_detail_attempts WHERE task_id=? AND status='failed' AND error LIKE 'job_unavailable:%'"),
             **dict(promotions),
         }
@@ -345,6 +345,21 @@ class CollectionRepository:
                 connection.execute("""UPDATE collection_batch_encounters SET queue_status='consumed'
                     WHERE id=(SELECT encounter_id FROM collection_detail_attempts WHERE id=?)
                     AND queue_status='queued'""", (attempt_id,))
+
+    def skip_detail_attempt(self, attempt_id: int, prefilter_reason: str) -> None:
+        """Record a post-detail salary/rate rejection without promoting to formal jobs."""
+        error = f"detail_filtered:{prefilter_reason}"
+        with transaction(self.path) as connection:
+            changed = connection.execute("""UPDATE collection_detail_attempts AS attempt SET status='failed',error=?
+                WHERE id=? AND status='reserved' AND NOT EXISTS(
+                    SELECT 1 FROM collection_detail_attempts prior
+                    WHERE prior.encounter_id=attempt.encounter_id AND prior.status='promoted'
+                )""", (error, attempt_id)).rowcount
+            if changed:
+                connection.execute("""UPDATE collection_batch_encounters
+                    SET queue_status='skipped',prefilter_reason=?
+                    WHERE id=(SELECT encounter_id FROM collection_detail_attempts WHERE id=?)
+                    AND queue_status='queued'""", (prefilter_reason, attempt_id))
 
     def consume_encounter(self, encounter_id: int) -> None:
         with transaction(self.path) as connection:

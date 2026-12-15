@@ -35,6 +35,12 @@ describe('collection task stop reason', () => {
     ['BOSS_FILTER_UNVERIFIABLE', '无法核实平台实际选中条件，已安全停止'],
     ['BOSS_FILTER_MISMATCH', '平台实际选中条件与任务条件不一致，已安全停止'],
     ['safety_captcha', '检测到明确安全验证，采集已停止；请在浏览器中人工处理'],
+    ['safety_login_required', 'BOSS 直聘登录状态已失效，请重新登录后再采集'],
+    ['safety_rate_limit', '触发平台访问频率提醒，已安全停止，请稍后再试'],
+    ['consecutive_detail_timeouts', '连续 3 个岗位详情页加载超时，已安全中断（可点击「继续原任务」接着采集）'],
+    ['process_restarted', '服务重启导致任务中断，可点击「继续原任务」接着采集'],
+    ['connector_terminal:CDP_TIMEOUT:navigate:2026-12-15T10:00:33.076+00:00', '页面加载超时导致连接中断，可点击「继续原任务」接着采集'],
+    ['connector_terminal:CDP_DISCONNECTED:navigate:2026-12-15T10:00:33.076+00:00', '浏览器调试连接已断开，请确认专用 Chrome 窗口仍在运行后重试或继续'],
     ['batch_limit_end_unknown', '已按本次设定的批次上限采集完成（平台列表可能仍有更多岗位）'],
     ['list_no_progress_end_unknown', '等待内未加载出更多新岗位，已暂停（可点击「继续原任务」重试）'],
     ['', '无'],
@@ -49,6 +55,7 @@ describe('collection task stop reason', () => {
     expect(taskProgressSource).not.toContain('task-id')
     expect(taskProgressSource).not.toContain('{{task.id}}')
     expect(collectionViewSource).toContain('class="salary-filter-explain"')
+    expect(collectionViewSource).toContain('列表卡片与详情明文薪资均会校验')
     expect(collectionViewSource).toContain('collectionStopReasonLabel')
     expect(collectionViewSource).toContain('起薪（下限）')
     expect(collectionViewSource).toContain('候选人资料 → 求职偏好')

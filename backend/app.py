@@ -149,6 +149,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         app.state.chat_monitor_service.shutdown()
+        app.state.collection_service.shutdown()
         app.state.review_service.shutdown()
         app.state.material_service.shutdown()
 

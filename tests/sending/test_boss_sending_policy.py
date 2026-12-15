@@ -215,6 +215,72 @@ sendBtn.onclick = () => {
 </script>
 """
 
+_JOB_JD_KEYWORDS_HTML = """<!doctype html><meta charset="utf-8"><title>虚构公司 · Java开发工程师</title>
+<main>
+  <h1>虚构公司 · Java开发工程师 · fixture-jd-keywords</h1>
+  <div class="job-detail-section">
+    <div class="job-sec-text">
+      岗位职责：负责企业级登录验证码、滑块校验、安全验证与账号风控模块研发，保障历史系统下线迁移与业务连续性，无暂停招聘风险。
+    </div>
+  </div>
+  <div class="similar-job-wrapper">
+    <div class="job-card-body">安全验证研发工程师（该职位已关闭示例推荐）</div>
+  </div>
+  <div class="btn-startchat-wrap">
+    <a class="btn-startchat" redirect-url="/chat_jd_keywords.html" href="javascript:void(0)">立即沟通</a>
+  </div>
+</main>
+<script>
+document.querySelector('a.btn-startchat').onclick = () => {
+  location.href = '/chat_jd_keywords.html';
+};
+</script>
+"""
+
+_CHAT_JD_KEYWORDS_HTML = """<!doctype html><meta charset="utf-8"><title>虚构会话</title>
+<main>
+  <h1>虚构公司 · Java开发工程师 · fixture-jd-keywords</h1>
+  <section class="chat-record" id="messages">
+    <div class="message-item item-friend">
+      <div class="message-content">您好，请问有做过滑块验证码、安全验证和反爬风控相关经验吗？</div>
+    </div>
+  </section>
+  <textarea id="chat-input"></textarea>
+  <button class="btn-send">发送</button>
+  <div id="chat-list"><div class="chat-row">虚构公司</div></div>
+</main>
+<script>
+const input = document.querySelector('#chat-input');
+const sendBtn = document.querySelector('.btn-send');
+const messages = document.querySelector('#messages');
+sendBtn.onclick = () => {
+  const row = document.createElement('div');
+  row.className = 'message-item item-myself';
+  row.textContent = input.value;
+  messages.append(row);
+  document.querySelector('.chat-row').textContent = '虚构公司 ' + input.value;
+};
+</script>
+"""
+
+_JOB_REAL_CAPTCHA_DIALOG_HTML = """<!doctype html><meta charset="utf-8"><title>虚构岗位</title>
+<main>
+  <h1>虚构公司 · Java开发工程师 · fixture-real-captcha</h1>
+  <div role="dialog" class="verify-slider-modal" style="width:320px;height:180px;">
+    <p>请完成安全验证后继续操作</p>
+  </div>
+</main>
+"""
+
+_JOB_REAL_CAPTCHA_IFRAME_HTML = """<!doctype html><meta charset="utf-8"><title>虚构岗位</title>
+<main>
+  <h1>虚构公司 · Java开发工程师 · fixture-captcha-iframe</h1>
+  <iframe src="/captcha_inner.html" width="320" height="200"></iframe>
+</main>
+"""
+
+_CAPTCHA_INNER_HTML = """<!doctype html><meta charset="utf-8"><title>Verify</title><p>verify</p>"""
+
 
 @pytest.fixture
 def stage2_pages(tmp_path: Path):
@@ -226,6 +292,12 @@ def stage2_pages(tmp_path: Path):
     (pages_dir / "job_branch_b.html").write_text(_BRANCH_B_HTML, encoding="utf-8")
     (pages_dir / "job_branch_c.html").write_text(_BRANCH_C_HTML, encoding="utf-8")
     (pages_dir / "job_delayed.html").write_text(_JOB_DELAYED_AND_REDIRECT_HTML, encoding="utf-8")
+    (pages_dir / "job_jd_keywords.html").write_text(_JOB_JD_KEYWORDS_HTML, encoding="utf-8")
+    (pages_dir / "chat_jd_keywords.html").write_text(_CHAT_JD_KEYWORDS_HTML, encoding="utf-8")
+    (pages_dir / "job_dialog_challenge.html").write_text(_JOB_REAL_CAPTCHA_DIALOG_HTML, encoding="utf-8")
+    (pages_dir / "job_iframe_challenge.html").write_text(_JOB_REAL_CAPTCHA_IFRAME_HTML, encoding="utf-8")
+    (pages_dir / "captcha_inner.html").write_text(_CAPTCHA_INNER_HTML, encoding="utf-8")
+    (pages_dir / "security_verify.html").write_text(_CAPTCHA_INNER_HTML, encoding="utf-8")
     (pages_dir / "delayed").mkdir()
     (pages_dir / "delayed" / "chat.html").write_text(_CHAT_DELAYED_HTML, encoding="utf-8")
     server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(pages_dir)))
@@ -338,3 +410,55 @@ def test_stage5b4a_delayed_hydration_truncated_title_redirect_fallback_and_windo
         sentinel_pg = next(pg for pg in pages if "User Sentinel" in pg.title())
         assert not sentinel_pg.is_closed()
         sentinel_pg.close()
+
+
+def test_safety_ignores_jd_and_chat_prose_but_stops_on_real_captcha_signals(local_cdp, stage2_pages):
+    connector = BossChatConnector(local_cdp, _test_origin=stage2_pages, recheck_delay_seconds=0.15)
+    jd_snap = {
+        "job_ref": "fixture-jd-keywords",
+        "company": "虚构公司",
+        "title": "Java开发工程师",
+        "job_url": stage2_pages + "/job_jd_keywords.html",
+    }
+
+    # 1. JD prose, similar-job recommendations, and chat bubbles mentioning 验证码/安全验证/暂停招聘 MUST NOT false-trigger
+    connector.perform(jd_snap, "text", "有相关 Java 全栈项目经验，做过业务系统安全校验，方便深入聊聊岗位吗？")
+
+    # 2. Visible verification dialog (clean non-captcha URL) still raises SafetyStop("captcha")
+    with pytest.raises(SafetyStop, match="captcha"):
+        connector.perform(
+            {
+                "job_ref": "fixture-dialog-challenge",
+                "company": "虚构公司",
+                "title": "Java开发工程师",
+                "job_url": stage2_pages + "/job_dialog_challenge.html",
+            },
+            "text",
+            "您好",
+        )
+
+    # 3. Visible captcha iframe (clean non-captcha URL) still raises SafetyStop("captcha")
+    with pytest.raises(SafetyStop, match="captcha"):
+        connector.perform(
+            {
+                "job_ref": "fixture-iframe-challenge",
+                "company": "虚构公司",
+                "title": "Java开发工程师",
+                "job_url": stage2_pages + "/job_iframe_challenge.html",
+            },
+            "text",
+            "您好",
+        )
+
+    # 4. Security verification URL path raises SafetyStop("captcha")
+    with pytest.raises(SafetyStop, match="captcha"):
+        connector.perform(
+            {
+                "job_ref": "fixture-url-verify",
+                "company": "虚构公司",
+                "title": "Java开发工程师",
+                "job_url": stage2_pages + "/security_verify.html",
+            },
+            "text",
+            "您好",
+        )

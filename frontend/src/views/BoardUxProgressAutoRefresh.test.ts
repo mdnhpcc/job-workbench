@@ -22,8 +22,9 @@ import sendingPolicyCardSource from '../components/settings/SendingPolicyCard.vu
 import chatMonitorPolicyCardSource from '../components/settings/ChatMonitorPolicyCard.vue?raw'
 import collectionViewSource from './CollectionView.vue?raw'
 import type { ChatRepliesState } from '../api/monitoring'
-import type { BoardItem } from '../types/reviews'
+import type { BoardItem, ReviewBatch } from '../types/reviews'
 import type { Followup } from '../types/sending'
+import { isReviewBatchActive, pollReviewBatchAction } from './screeningPollModel'
 
 function sampleBoardItem(overrides: Partial<BoardItem> = {}): BoardItem & { followup: Followup } {
   return {
@@ -163,6 +164,29 @@ describe('Board UX upgrade: city/salary card display, batch progress bar, and vi
     expect(sendHtml).toContain('任务进度 · 批量发送招呼语')
     expect(sendHtml).toContain('已暂停')
     expect(sendHtml).toContain('已处理 2 / 4 岗 · 成功 2 · 暂停 1')
+
+    const sendingWithClosed = summarizeSendingBatchProgress(
+      {
+        total: 6,
+        pending: 0,
+        running: 0,
+        sent: 5,
+        failed: 1,
+        closed: 1,
+        needs_review: 0,
+        paused: 0,
+        cancelled: 0,
+        interrupted: 0,
+      },
+      false,
+    )
+    expect(sendingWithClosed.status).toBe('completed')
+    const closedApp = createSSRApp(BoardBatchProgress, { progress: sendingWithClosed })
+    closedApp.provide(ID_INJECTION_KEY, { prefix: 706, current: 0 })
+    const closedHtml = await renderToString(closedApp)
+    expect(closedHtml).toContain('已完成')
+    expect(closedHtml).toContain('已处理 6 / 6 岗 · 成功 5 · 关闭/停招 1')
+    expect(closedHtml).not.toContain('失败 1')
   })
 
   it('evaluates background auto-monitor updates accurately without spurious initial toasts', () => {
@@ -249,6 +273,73 @@ describe('Board UX upgrade: city/salary card display, batch progress bar, and vi
     expect(chatMonitorPolicyCardSource).toContain('monitorPolicy.value = await getChatMonitorPolicy()')
 
     expect(collectionViewSource).toContain('if (activityChanged) notifyBossActivityChanged()')
+    expect(collectionViewSource).toContain('if (!activeExecution && prev?.status === \'running\' && next.status !== \'running\')')
+    expect(boardViewSource).toContain('void batchCtrl.restoreActive()')
+    expect(boardViewSource).toContain('onSendingComplete:')
+    expect(screeningViewSource).toContain('if (isReviewBatchActive(batch.value))')
+  })
+
+  it('keeps polling Stage-2 auto_greeting_summary until completion even after Stage-1 review status settled', async () => {
+    const runningStage2 = {
+      id: 'batch-s2',
+      mode: 'production',
+      status: 'completed',
+      auto_greeting_summary: { status: 'running', total: 2, completed: 1, failed: 0 },
+    } as unknown as ReviewBatch
+    const finishedStage2 = {
+      id: 'batch-s2',
+      mode: 'production',
+      status: 'completed',
+      auto_greeting_summary: { status: 'completed', total: 2, completed: 2, failed: 0 },
+    } as unknown as ReviewBatch
+
+    expect(isReviewBatchActive(runningStage2)).toBe(true)
+    expect(isReviewBatchActive(finishedStage2)).toBe(false)
+
+    const batch = { value: runningStage2 as ReviewBatch | null }
+    const recordsPage = { value: 2 }
+    const stopPolling = vi.fn()
+    const scheduleNext = vi.fn()
+    const loadCandidates = vi.fn(async () => {})
+    const loadRecords = vi.fn(async () => {})
+    const notifySuccess = vi.fn()
+    const notifyError = vi.fn()
+    const reviewBatchMock = vi.fn()
+      .mockResolvedValueOnce(runningStage2)
+      .mockResolvedValueOnce(finishedStage2)
+
+    await pollReviewBatchAction({
+      batch,
+      recordsPage,
+      stopPolling,
+      scheduleNext,
+      reviewBatch: reviewBatchMock,
+      loadCandidates,
+      loadRecords,
+      notifySuccess,
+      notifyError,
+    })
+    expect(reviewBatchMock).toHaveBeenCalledTimes(1)
+    expect(scheduleNext).toHaveBeenCalledWith(180)
+    expect(stopPolling).not.toHaveBeenCalled()
+    expect(loadRecords).not.toHaveBeenCalled()
+
+    await pollReviewBatchAction({
+      batch,
+      recordsPage,
+      stopPolling,
+      scheduleNext,
+      reviewBatch: reviewBatchMock,
+      loadCandidates,
+      loadRecords,
+      notifySuccess,
+      notifyError,
+    })
+    expect(reviewBatchMock).toHaveBeenCalledTimes(2)
+    expect(loadCandidates).toHaveBeenCalledTimes(1)
+    expect(loadRecords).toHaveBeenCalledWith(1)
+    expect(notifySuccess).toHaveBeenCalledWith('真实模型精筛已结束')
+    expect(notifyError).not.toHaveBeenCalled()
   })
 
   it('persists and restores board page across module switches and resets page when explicit query status changes', () => {

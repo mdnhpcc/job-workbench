@@ -65,6 +65,7 @@ vi.mock('../api/materials', () => ({
 
 vi.mock('../api/sending', () => ({
   approveSending: vi.fn(),
+  recentSending: vi.fn(async () => []),
   runSendingBatch: vi.fn(),
   sendingConfig: apiMocks.sendingConfig,
   setFollowup: apiMocks.setFollowup,

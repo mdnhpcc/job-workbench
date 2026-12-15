@@ -466,3 +466,222 @@ def test_last_detail_disconnect_cleanup_unknown_cannot_complete(tmp_path,monkeyp
     assert getattr(c.terminal_error,'__notes__',[])==['CDP_CLEANUP_UNCONFIRMED']
     with pytest.raises(RuntimeError,match='CDP_CLEANUP_UNCONFIRMED'):
         c.__exit__()
+
+
+def test_single_detail_navigate_timeout_recycles_detail_tab_and_keeps_list_tab_open(local_browser, tmp_path, monkeypatch):
+    from backend.collection.connectors import native_cdp
+
+    cdp, _ = local_browser
+    before = targets(cdp)
+    stall_release = threading.Event()
+
+    class SlowOnceHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith('/web/geek/job'):
+                body = """<div data-test-filters><input data-search-keyword value='Python'><span data-selected-city='广州'>广州</span><span data-search-filter='jobType' data-filter-code='1901' data-selected='true'>全职</span></div>
+                  <article data-job-card data-job-id='slow-001' data-job-type='full_time'>
+                    <a href='/job_detail/slow-001.html'>岗位1</a><span data-title>Python 后端工程师</span>
+                    <span data-company>虚构星河科技有限公司</span><span data-city>广州</span>
+                    <span data-salary>10-15K</span><span data-experience>3-5年</span><span data-education>本科</span></article>
+                  <article data-job-card data-job-id='fast-002' data-job-type='full_time'>
+                    <a href='/job_detail/fast-002.html'>岗位2</a><span data-title>全栈工程师</span>
+                    <span data-company>虚构云海科技有限公司</span><span data-city>广州</span>
+                    <span data-salary>10-15K</span><span data-experience>3-5年</span><span data-education>本科</span></article>"""
+            elif self.path == '/job_detail/slow-001.html':
+                stall_release.wait(timeout=4.0)
+                body = '<div data-job-detail>' + valid_detail() + '</div>'
+            elif self.path == '/job_detail/fast-002.html':
+                body = '<div data-job-detail>' + valid_detail() + '</div>'
+            else:
+                self.send_error(404)
+                return
+            data = ('<html><body>' + body + '</body></html>').encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), SlowOnceHandler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    origin = f'http://127.0.0.1:{server.server_port}'
+    created = []
+    try:
+        repo = repository(tmp_path)
+        tid = repo.create_task('local-basic', {**search(), 'connector_mode': 'chrome', 'cdp_url': cdp}, settings(max_batches_per_combo=1, delay_multiplier=1))
+        monkeypatch.setattr(native_cdp.NativeChromeConnector, '_throttle', lambda *a, **kw: None)
+        monkeypatch.setattr(native_cdp.NativeChromeConnector, '_pause', lambda *a, **kw: None)
+
+        def factory(url, **kwargs):
+            c = NativeChromeConnector(url, _test_origin=origin, **kwargs)
+            c._detail_timeout = 0.6
+            created.append(c)
+            return c
+
+        monkeypatch.setattr(runner, 'ChromeConnector', factory)
+        result = CollectionRunner(repo, PreparationService(repo.path)).run(tid)
+        assert result['status'] == 'completed'
+        assert result['counts']['detail_failed'] == 1
+        assert result['counts']['detail_success'] == 1
+        assert len(repo.results(tid)) == 1
+        assert any('detail_navigate_timeout:slow-001' in a for a in created[0].actions)
+        assert created[0].terminal_error is None
+    finally:
+        stall_release.set()
+        server.shutdown()
+        worker.join(timeout=2)
+        server.server_close()
+
+    end = time.monotonic() + 3
+    while targets(cdp) != before and time.monotonic() < end:
+        time.sleep(0.05)
+    assert targets(cdp) == before
+
+
+def test_pause_preserves_list_tab_for_in_place_resume_and_cleans_up(local_browser, tmp_path, monkeypatch):
+    from backend.collection.connectors import native_cdp
+    from backend.collection.connectors.native_cdp import close_preserved_target
+    from backend.collection.schemas import CreateTaskRequest
+    from backend.collection.service import CollectionService
+
+    cdp, _ = local_browser
+    before = targets(cdp)
+    list_navigations = []
+
+    class ScrollableListHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith('/web/geek/job'):
+                list_navigations.append(self.path)
+                body = """<div data-test-filters><input data-search-keyword value='Python'><span data-selected-city='广州'>广州</span><span data-search-filter='jobType' data-filter-code='1901' data-selected='true'>全职</span></div>
+                  <div class='job-list-container' style='height:80px;overflow-y:auto'>
+                    <div id='cards' style='height:240px'>
+                      <article data-job-card data-job-id='keep-001' data-job-type='full_time'>
+                        <a href='/job_detail/keep-001.html'>岗位1</a><span data-title>Python 后端工程师</span>
+                        <span data-company>虚构星河科技有限公司</span><span data-city>广州</span>
+                        <span data-salary>10-15K</span><span data-experience>3-5年</span><span data-education>本科</span></article>
+                    </div>
+                  </div>
+                  <script>
+                    let appended = false;
+                    document.querySelector('.job-list-container').addEventListener('scroll', () => {
+                      if (appended) return;
+                      appended = true;
+                      const el = document.createElement('article');
+                      el.setAttribute('data-job-card', '');
+                      el.setAttribute('data-job-id', 'keep-002');
+                      el.setAttribute('data-job-type', 'full_time');
+                      el.innerHTML = "<a href='/job_detail/keep-002.html'>岗位2</a><span data-title>全栈工程师</span><span data-company>虚构云海科技有限公司</span><span data-city>广州</span><span data-salary>10-15K</span><span data-experience>3-5年</span><span data-education>本科</span>";
+                      document.querySelector('#cards').appendChild(el);
+                    });
+                  </script>"""
+            elif self.path in {'/job_detail/keep-001.html', '/job_detail/keep-002.html'}:
+                body = '<div data-job-detail>' + valid_detail() + '</div>'
+            else:
+                self.send_error(404)
+                return
+            data = ('<html><body>' + body + '</body></html>').encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), ScrollableListHandler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    origin = f'http://127.0.0.1:{server.server_port}'
+    seen_connectors = []
+    try:
+        repo = repository(tmp_path)
+        svc = CollectionService(repo, PreparationService(repo.path))
+        monkeypatch.setattr(native_cdp.NativeChromeConnector, '_throttle', lambda *a, **kw: None)
+        monkeypatch.setattr(native_cdp.NativeChromeConnector, '_pause', lambda *a, **kw: None)
+
+        def factory(url, **kwargs):
+            c = NativeChromeConnector(url, _test_origin=origin, **kwargs)
+            seen_connectors.append(c)
+            return c
+
+        monkeypatch.setattr(runner, 'ChromeConnector', factory)
+
+        # 1. Pause after batch 1 (daily_list_limit=1) -> list tab stays preserved in Chrome
+        tid = repo.create_task('local-basic', {**search(), 'connector_mode': 'chrome', 'cdp_url': cdp}, settings(max_batches_per_combo=2, delay_multiplier=1, daily_list_limit=1))
+        paused = svc.run(tid)
+        assert paused['status'] == 'paused' and paused['stop_reason'] == 'LIST_QUOTA_REACHED'
+        preserved_id = seen_connectors[-1]._owned_target_id
+        assert preserved_id and preserved_id in targets(cdp)
+        assert 'owned_preserved:true' in seen_connectors[-1].actions
+
+        # Raise daily_list_limit to 2 and continue -> reuses exact same tab in-place, NO re-navigation or extra list quota!
+        from backend.db import transaction
+        with transaction(repo.path) as cx:
+            cfg = json.loads(cx.execute("SELECT settings_snapshot_json FROM collection_tasks WHERE id=?", (tid,)).fetchone()[0])
+            cfg['daily_list_limit'] = 2
+            cx.execute("UPDATE collection_tasks SET settings_snapshot_json=? WHERE id=?", (json.dumps(cfg), tid))
+        resumed = svc.run(tid, continued=True)
+        assert resumed['status'] == 'completed'
+        assert seen_connectors[-1].reused_list_tab is True
+        assert seen_connectors[-1]._owned_target_id == preserved_id
+        assert len(list_navigations) == 1  # Never navigated a second time!
+        assert resumed['progress']['list_used'] == 2  # Exactly 2 batches, zero wasted restore quota!
+        assert len(repo.results(tid)) == 2
+
+        end = time.monotonic() + 3
+        while targets(cdp) != before and time.monotonic() < end:
+            time.sleep(0.05)
+        assert targets(cdp) == before  # Closed cleanly on completion!
+
+        # 2. Pause a second task -> manually close preserved tab -> continue falls back cleanly to new tab
+        tid2 = repo.create_task('local-basic', {**search(), 'connector_mode': 'chrome', 'cdp_url': cdp}, settings(max_batches_per_combo=2, delay_multiplier=1, daily_list_limit=3))
+        paused2 = svc.run(tid2)
+        assert paused2['status'] == 'paused'
+        preserved_id2 = seen_connectors[-1]._owned_target_id
+        assert preserved_id2 in targets(cdp)
+        assert close_preserved_target(cdp, preserved_id2, _test_origin=origin) is True
+        assert preserved_id2 not in targets(cdp)
+
+        with transaction(repo.path) as cx:
+            cfg = json.loads(cx.execute("SELECT settings_snapshot_json FROM collection_tasks WHERE id=?", (tid2,)).fetchone()[0])
+            cfg['daily_list_limit'] = 10
+            cx.execute("UPDATE collection_tasks SET settings_snapshot_json=? WHERE id=?", (json.dumps(cfg), tid2))
+        resumed2 = svc.run(tid2, continued=True)
+        assert resumed2['status'] == 'completed'
+        assert seen_connectors[-1].reused_list_tab is False  # Fallback opened fresh tab
+
+        # 3. Pause a third task -> creating a new task via svc.create() automatically closes the old preserved list tab
+        tid3 = repo.create_task('local-basic', {**search(), 'connector_mode': 'chrome', 'cdp_url': cdp}, settings(max_batches_per_combo=2, delay_multiplier=1, daily_list_limit=resumed2['progress']['list_used'] + 1))
+        paused3 = svc.run(tid3)
+        assert paused3['status'] == 'paused'
+        preserved_id3 = seen_connectors[-1]._owned_target_id
+        assert preserved_id3 in targets(cdp)
+        created_new = svc.create(CreateTaskRequest(
+            fixture_id='local-basic',
+            search={**search(), 'connector_mode': 'chrome', 'cdp_url': cdp},
+            settings=settings(max_batches_per_combo=2, delay_multiplier=1, daily_list_limit=resumed2['progress']['list_used'] + 2),
+        ))
+        end = time.monotonic() + 3
+        while targets(cdp) != before and time.monotonic() < end:
+            time.sleep(0.05)
+        assert targets(cdp) == before
+
+        # 4. Run the newly created task to pause -> svc.shutdown() automatically closes its preserved list tab
+        paused4 = svc.run(created_new['id'])
+        assert paused4['status'] == 'paused'
+        preserved_id4 = seen_connectors[-1]._owned_target_id
+        assert preserved_id4 in targets(cdp)
+        svc.shutdown()
+        end = time.monotonic() + 3
+        while targets(cdp) != before and time.monotonic() < end:
+            time.sleep(0.05)
+        assert targets(cdp) == before
+    finally:
+        server.shutdown()
+        worker.join(timeout=2)
+        server.server_close()

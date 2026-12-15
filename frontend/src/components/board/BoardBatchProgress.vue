@@ -10,6 +10,7 @@ export interface BoardBatchProgressState {
   completed: number
   success: number
   failed: number
+  closed?: number
   needsReview?: number
   paused?: number
   cancelled?: number
@@ -81,6 +82,7 @@ const summaryText = computed(() => {
       `已处理 ${p.completed} / ${p.total} 岗`,
       `成功 ${p.success}`,
     ]
+    if ((p.closed ?? 0) > 0) parts.push(`关闭/停招 ${p.closed}`)
     if (p.failed > 0) parts.push(`失败 ${p.failed}`)
     if ((p.needsReview ?? 0) > 0) parts.push(`待核对 ${p.needsReview}`)
     if ((p.paused ?? 0) > 0) parts.push(`暂停 ${p.paused}`)

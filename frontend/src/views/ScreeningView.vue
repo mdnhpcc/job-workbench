@@ -19,7 +19,7 @@ import {
   reviewRecords,
   runReviewBatch,
 } from '../api/reviews'
-import { pollReviewBatchAction } from './screeningPollModel'
+import { isReviewBatchActive, pollReviewBatchAction } from './screeningPollModel'
 import type { CollectionJobDetail } from '../types/collection'
 import type {
   ReviewBatch,
@@ -323,7 +323,7 @@ onMounted(async () => {
     isDeepseekOfficial.value = providerCfg ? providerCfg.is_deepseek_official : true
     await Promise.all([loadCandidates(), loadRecords()])
     batch.value = await currentReviewBatch()
-    if (batch.value && ['pending', 'running'].includes(batch.value.status)) {
+    if (isReviewBatchActive(batch.value)) {
       timer = window.setTimeout(poll, 80)
     }
   } catch (error) {

@@ -124,6 +124,7 @@ const batchCtrl = createBoardBatchController({
     void load(true)
   },
   onSendCountIncrease: () => notifyBossActivityChanged(),
+  onSendingComplete: () => { queueKey.value++; notifyBossActivityChanged(); void refreshStatusCounts(); void load(true) },
 })
 
 const monitor = createBoardMonitorController({
@@ -168,6 +169,7 @@ onMounted(async () => {
   }
   materialMode.value = await materialConfig().then(c => c.mode).catch(() => 'disabled')
   await monitor.init()
+  void batchCtrl.restoreActive()
 })
 
 const bumpMaterialTick = (jobId: number) => { materialTicks.value[jobId] = (materialTicks.value[jobId] ?? 0) + 1 }

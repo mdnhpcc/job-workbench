@@ -215,6 +215,37 @@ def test_job_closed_failure_marks_job_closed_and_continues_batch(tmp_path: Path)
     assert avail_0 == "closed"
     assert avail_1 == "active"
 
+    summary = repo.batch_summary("batch-closed-1")
+    assert summary["total"] == 2
+    assert summary["sent"] == 1
+    assert summary["failed"] == 1
+    assert summary["closed"] == 1
+
+
+def test_batch_summary_counts_closed_separately_from_actionable_failures(tmp_path: Path) -> None:
+    path, _jobs, items = sending_database(tmp_path, job_count=3)
+    for item in items:
+        item["send_images"] = False
+    repo = SendRepository(path)
+    connector = FakeConnector([
+        JobClosedFailure("JOB_CLOSED"),
+        BeforeActionFailure("CHAT_TARGET_MISMATCH"),
+        BeforeActionFailure("CHAT_TARGET_MISMATCH"),
+        None,
+    ])
+    sender = SendService(repo, FakeRenderer(), connector, threading.Lock())
+    sender.approve("batch-mixed-closed", items)
+    results = sender.run_batch("batch-mixed-closed")
+
+    assert [t["status"] for t in results] == ["failed", "failed", "sent"]
+    assert results[0]["error_code"] == "JOB_CLOSED"
+    assert results[1]["error_code"] == "CHAT_TARGET_MISMATCH"
+    summary = repo.batch_summary("batch-mixed-closed")
+    assert summary["total"] == 3
+    assert summary["sent"] == 1
+    assert summary["failed"] == 2
+    assert summary["closed"] == 1
+
 
 def test_production_policy_window_daily_limit_and_gaussian_interval(tmp_path: Path) -> None:
     path, jobs, items = sending_database(tmp_path, job_count=3)

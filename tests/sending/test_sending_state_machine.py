@@ -100,7 +100,7 @@ def test_batch_summary_keeps_distinct_outcomes(tmp_path):
     sender.cancel_task(tasks[1]["id"])
     sender.run_batch(tasks[0]["batch_id"])
     assert sender.repository.batch_summary(tasks[0]["batch_id"]) == {
-        "sent": 1, "failed": 0, "paused": 0, "needs_review": 0, "cancelled": 1,
+        "sent": 1, "failed": 0, "closed": 0, "paused": 0, "needs_review": 0, "cancelled": 1,
         "pending": 0, "running": 0, "interrupted": 0, "total": 2,
     }
     with connect(sender.repository.path) as cx:

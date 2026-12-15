@@ -111,12 +111,92 @@ JOB_CLOSED_MARKERS = (
     "暂不招人",
 )
 
-_BODY_TEXT_JS = "() => (document.body ? (document.body.innerText || '') : '')"
+_BODY_TEXT_JS = r"""() => {
+  const path = String(location.pathname || '').toLowerCase();
+  if (path === '/web/passport/zp/security.html' || /captcha|verify/.test(path)) {
+    return { signal: 'captcha', text: '' };
+  }
+  if (/login|signin/.test(path)) {
+    return { signal: 'login_required', text: '' };
+  }
+  const visible = e => {
+    if (!e || e.nodeType !== 1) return false;
+    for (let node = e; node; node = node.parentElement) {
+      const s = getComputedStyle(node);
+      if (node.hidden || node.getAttribute('aria-hidden') === 'true' || s.display === 'none' || /hidden|collapse/.test(s.visibility) || Number(s.opacity) === 0) return false;
+    }
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const excluded = '[data-job-detail], [data-job-card], .job-sec-text, .job-card-wrap, .job-card-body, .job-card-box, .job-description, .job-detail-section, .job-detail-body, .job-detail-content, .job-boss-info, .boss-info, .sider-boss, .company-info-box, .similar-job, .similar-job-wrapper, .similar-job-list, .recommend-job, .recommend-job-list, .sider-list, .message-content, .chat-message, .msg-text, .text-message, .message-card, .message, .chat-record .message-item';
+  const visibleText = (root, excludeProse = false) => {
+    if (!root) return '';
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (parent && visible(parent) && (!excludeProse || !parent.closest(excluded))) {
+        parts.push(node.textContent || '');
+      }
+    }
+    return parts.join('');
+  };
+  const instruction = /(?:请|完成|进行).{0,8}(?:安全验证|人机验证|验证码)|(?:拖动|按住|滑动|向右拖动).{0,16}滑块|(?:drag|move).{0,16}slider/i;
+  const nodes = [...document.querySelectorAll('body *')].filter(visible);
+  const hasCaptcha = nodes.some(e => {
+    if (e.matches('iframe')) {
+      let source = '';
+      try {
+        const parsed = new URL(e.getAttribute('src') || '', location.href);
+        source = parsed.hostname + ' ' + parsed.pathname;
+      } catch {}
+      return /captcha|verify|verification|geetest|yidun/i.test(source + ' ' + (e.title || ''));
+    }
+    if (e.matches('.geetest_panel, .geetest_slider, .yidun_control, .verify-slider-wrap, #captcha-box')) return true;
+    if (e.matches('[role="dialog"], .dialog-wrap, .boss-popup, .zp-dialog') && instruction.test(visibleText(e))) return true;
+    if (e.matches('input') && /验证码/.test((e.placeholder || '') + ' ' + (e.getAttribute('aria-label') || ''))) return true;
+    if (e.closest(excluded)) return false;
+    const value = (e.innerText || '').trim();
+    return e.children.length === 0 && (
+      (value.length <= 40 && instruction.test(value) && !/开发|设计|负责|经验|测试|功能/.test(value))
+      || /^(验证码|安全验证|人机验证)$/.test(value)
+    );
+  });
+  return {
+    signal: hasCaptcha ? 'captcha' : '',
+    text: visibleText(document.body || document.documentElement, true),
+  };
+}"""
 
-_TITLE_AND_BODY_JS = """() => ({
-  title: String(document.title || ''),
-  body: document.body ? String(document.body.innerText || '') : ''
-})"""
+_TITLE_AND_BODY_JS = r"""() => {
+  const visible = e => {
+    if (!e || e.nodeType !== 1) return false;
+    for (let node = e; node; node = node.parentElement) {
+      const s = getComputedStyle(node);
+      if (node.hidden || node.getAttribute('aria-hidden') === 'true' || s.display === 'none' || /hidden|collapse/.test(s.visibility) || Number(s.opacity) === 0) return false;
+    }
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const excluded = '[data-job-detail], [data-job-card], .job-sec-text, .job-description, .job-detail-section, .job-detail-body, .job-detail-content, .similar-job, .similar-job-wrapper, .similar-job-list, .recommend-job, .recommend-job-list, .sider-list, .job-card-wrap, .job-card-body, .job-card-box';
+  const root = document.body || document.documentElement;
+  const parts = [];
+  if (root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (parent && visible(parent) && !parent.closest(excluded)) {
+        parts.push(node.textContent || '');
+      }
+    }
+  }
+  return {
+    title: String(document.title || ''),
+    body: parts.join('\n'),
+  };
+}"""
 
 _CONTACT_EVAL_JS = """() => {
   const selectors = [
@@ -1221,7 +1301,21 @@ class BossChatConnector:
         return observed
 
     def _safety(self, client: Any, *, uncertain: bool) -> None:
-        _, body = client.evaluate(_BODY_TEXT_JS, timeout_ms=4000)
+        url, body = client.evaluate(_BODY_TEXT_JS, timeout_ms=4000)
+        page_path = urlsplit(str(url or getattr(client, "current_url", "") or "")).path.lower()
+        if page_path == "/web/passport/zp/security.html" or "captcha" in page_path or "verify" in page_path:
+            raise SafetyStop("captcha", uncertain=uncertain)
+        if "login" in page_path or "signin" in page_path:
+            raise SafetyStop("login_required", uncertain=uncertain)
+        if isinstance(body, dict):
+            signal = str(body.get("signal") or "").strip()
+            if signal in SAFETY:
+                raise SafetyStop(signal, uncertain=uncertain)
+            text = str(body.get("text") or "")
+            for code in ("login_required", "rate_limit", "account_abnormal"):
+                if any(marker in text for marker in SAFETY[code]):
+                    raise SafetyStop(code, uncertain=uncertain)
+            return
         text = str(body or "")
         for code, markers in SAFETY.items():
             if any(marker in text for marker in markers):

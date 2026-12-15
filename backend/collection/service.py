@@ -62,6 +62,7 @@ class CollectionService:
                 request.settings.model_dump(mode="json"),
                 local_salary_filter=salary_filter,
             )
+            self.runner.cleanup_preserved_tab()
             return self.repository.task(task_id)
         finally:
             self._shared_execution_lock.release()
@@ -106,3 +107,7 @@ class CollectionService:
     def rebuild_preparation(self, job_id: int) -> dict:
         self.preparation.rebuild_current(job_id)
         return {"job_id": job_id, "status": "rebuilt"}
+
+    def shutdown(self) -> None:
+        """Close any preserved collection list tab on server shutdown."""
+        self.runner.cleanup_preserved_tab()

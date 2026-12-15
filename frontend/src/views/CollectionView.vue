@@ -149,6 +149,11 @@ const refresh = async (id: string, owner: number, force = false) => {
       task.value = next
       appliedNumber = number
       if (activityChanged) notifyBossActivityChanged()
+      if (!activeExecution && prev?.status === 'running' && next.status !== 'running') {
+        stopPolling()
+        notifyBossActivityChanged()
+        void loadResults(id, owner)
+      }
     }
   } catch (e) {
     if (owner === generation) {
@@ -319,7 +324,7 @@ onUnmounted(() => {
         本地卡片薪资过滤（沿用求职偏好）：{{ formatSalaryFilter(localSalaryFilter) }}
       </p>
       <p class="salary-filter-explain">
-        说明：按岗位标示月薪的<b>起薪（下限）</b>过滤，仅保留起薪落在期望区间内的岗位（如设为 7K–15K，则保留 7-12K、15-22K，跳过 6-10K、16-25K）；面议、非月薪或未标月薪的岗位默认保留。如需调整请前往「候选人资料 → 求职偏好」。
+        说明：按岗位标示月薪的<b>起薪（下限）</b>过滤（列表卡片与详情明文薪资均会校验），仅保留起薪落在期望区间内的岗位（如设为 7K–15K，则保留 7-12K、15-22K，跳过 6-10K、16-25K）；面议、非月薪或未标月薪的岗位默认保留。如需调整请前往「候选人资料 → 求职偏好」。
       </p>
       <AdvancedSettings v-model="settings" v-model:search="search" />
       <el-alert

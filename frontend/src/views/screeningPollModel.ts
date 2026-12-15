@@ -16,14 +16,20 @@ export interface PollReviewBatchContext {
   notifyError: (message: string) => void
 }
 
+export function isReviewBatchActive(batch: ReviewBatch | null | undefined): boolean {
+  if (!batch) return false
+  return ['pending', 'running'].includes(batch.status) || batch.auto_greeting_summary?.status === 'running'
+}
+
 export async function pollReviewBatchAction(ctx: PollReviewBatchContext): Promise<void> {
-  if (!ctx.batch.value || !['pending', 'running'].includes(ctx.batch.value.status)) {
+  if (!isReviewBatchActive(ctx.batch.value)) {
     ctx.stopPolling()
     return
   }
+  const batchId = ctx.batch.value!.id
   try {
-    ctx.batch.value = await ctx.reviewBatch(ctx.batch.value.id)
-    if (['pending', 'running'].includes(ctx.batch.value.status)) {
+    ctx.batch.value = await ctx.reviewBatch(batchId)
+    if (isReviewBatchActive(ctx.batch.value)) {
       ctx.scheduleNext(180)
       return
     }

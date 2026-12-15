@@ -6,7 +6,7 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { NativeCDP, NativeError, allowed, endpoint, wsAddress, protocolResult, evaluated } from '../../backend/collection/connectors/native_cdp_runtime.mjs';
+import { NativeCDP, NativeError, allowed, endpoint, isReusableListUrl, wsAddress, protocolResult, evaluated } from '../../backend/collection/connectors/native_cdp_runtime.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -342,4 +342,46 @@ test('late business freeze cannot reject precise cleanup pending',async()=>{
   assert.equal(p.method,'Target.getTargetInfo');assert.equal(p.cleanup,true);
   clearTimeout(p.timer);c.pending.delete(id);p.resolve({targetInfo:{targetId:'owned'}});
   assert.equal((await cleanup).targetInfo.targetId,'owned');
+});
+
+test('isReusableListUrl and preserved close strictly reject safety/foreign URLs and fatal stops', async () => {
+  assert.equal(isReusableListUrl('https://www.zhipin.com/web/geek/job?query=Python&city=101280100'), true);
+  assert.equal(isReusableListUrl('https://www.zhipin.com/web/geek/jobs?query=Python'), true);
+  assert.equal(isReusableListUrl('https://www.zhipin.com/job_detail/abc.html'), false);
+  assert.equal(isReusableListUrl('https://www.zhipin.com/web/passport/zp/security.html'), false);
+  assert.equal(isReusableListUrl('https://www.zhipin.com/web/geek/job/captcha'), false);
+  assert.equal(isReusableListUrl('https://evil.test/web/geek/job?query=Python'), false);
+
+  // Healthy keepTarget=true detaches cleanly without closing target
+  const c1 = new NativeCDP();
+  c1.target = 'owned-keep';
+  c1.session = 'sess-keep';
+  const calls1 = [];
+  c1.ws = { readyState: 1, addEventListener: (_e, fn) => setTimeout(fn, 0), close() { this.readyState = 3; } };
+  c1.request = async method => { calls1.push(method); return {}; };
+  const receipt1 = await c1.close(true);
+  assert.equal(receipt1.owned_closed, true);
+  assert.equal(receipt1.target_preserved, true);
+  assert.equal(receipt1.state, 'preserved');
+  assert(!calls1.includes('Target.closeTarget'));
+  assert(calls1.includes('Fetch.disable'));
+  assert(calls1.includes('Target.detachFromTarget'));
+
+  // Safety-frozen fatal state MUST close target even if keepTarget=true is requested
+  const c2 = new NativeCDP();
+  c2.target = 'owned-fatal';
+  c2.session = 'sess-fatal';
+  c2.fatal = new NativeError('SAFETY:captcha');
+  const calls2 = [];
+  c2.ws = { readyState: 1, addEventListener: (_e, fn) => setTimeout(fn, 0), close() { this.readyState = 3; } };
+  c2.request = async method => {
+    calls2.push(method);
+    if (method === 'Target.closeTarget') return { success: true };
+    if (method === 'Target.getTargetInfo') throw new NativeError('TARGET_MISSING');
+    return {};
+  };
+  const receipt2 = await c2.close(true);
+  assert.equal(receipt2.owned_closed, true);
+  assert.equal(receipt2.state, 'absent');
+  assert(calls2.includes('Target.closeTarget'));
 });

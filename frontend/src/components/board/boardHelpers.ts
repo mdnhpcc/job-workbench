@@ -428,28 +428,33 @@ export function summarizeSendingBatchProgress(
 ): BoardBatchProgressState {
   const total = summary.total
   const success = summary.sent
-  const failed = summary.failed
+  const closed = Math.max(0, summary.closed ?? 0)
+  const actionableFailed = Math.max(0, summary.failed - closed)
   const needsReview = summary.needs_review
   const paused = summary.paused
   const cancelled = summary.cancelled
-  const completed = Math.min(total, success + failed + needsReview + cancelled)
+  const completed = Math.min(total, success + summary.failed + needsReview + cancelled)
+  const hasActionableIssue =
+    paused > 0 || actionableFailed > 0 || needsReview > 0 || summary.interrupted > 0 || summary.pending > 0
   let status: BoardBatchProgressState['status']
   if (isRunning) {
     status = 'running'
   } else if (paused > 0) {
     status = 'paused'
-  } else if (failed === 0 && needsReview === 0 && cancelled === 0 && success >= total && total > 0) {
+  } else if (!hasActionableIssue && cancelled === 0 && completed >= total && total > 0 && (success > 0 || closed > 0)) {
     status = 'completed'
-  } else if (success > 0) {
+  } else if (success > 0 || closed > 0) {
     status = 'partial'
   } else {
     status = 'failed'
   }
   const detail = isRunning
     ? '按安全间隔依次发送中，完成后将自动刷新看板'
-    : paused > 0 || failed > 0 || needsReview > 0 || summary.interrupted > 0 || summary.pending > 0
+    : hasActionableIssue
       ? '存在未完成或异常任务，可在页面底部「待处理发送任务」中继续或核对'
-      : '已全部发送完成并自动刷新看板'
+      : closed > 0
+        ? `已完成（其中 ${closed} 个岗位已关闭/停招，已自动移出待沟通）`
+        : '已全部发送完成并自动刷新看板'
   return {
     kind: 'sending',
     title: '批量发送招呼语',
@@ -457,7 +462,8 @@ export function summarizeSendingBatchProgress(
     total,
     completed,
     success,
-    failed,
+    failed: actionableFailed,
+    closed,
     needsReview,
     paused,
     cancelled,

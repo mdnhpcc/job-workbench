@@ -388,9 +388,16 @@ const COLLECTION_STOP_REASONS: Record<string, string> = {
   LIST_QUOTA_REACHED: '列表每日额度用尽，已暂停',
   DETAIL_QUOTA_REACHED: '详情每日额度用尽，已暂停',
   user_paused: '用户停止，已暂停',
+  process_restarted: '服务重启导致任务中断，可点击「继续原任务」接着采集',
+  consecutive_detail_timeouts: '连续 3 个岗位详情页加载超时，已安全中断（可点击「继续原任务」接着采集）',
+  detail_navigate_timeout: '岗位详情页加载超时，已跳过该岗位',
   LEGACY_SEARCH_REQUIRES_NEW_TASK: '旧版搜索条件不兼容，请创建新任务',
   safety_captcha: '检测到明确安全验证，采集已停止；请在浏览器中人工处理',
   safety_verification_unconfirmed: '检测到无法确认的安全相关页面请求，已阻断并停止；尚未证实浏览器显示验证码',
+  safety_login_required: 'BOSS 直聘登录状态已失效，请重新登录后再采集',
+  safety_rate_limit: '触发平台访问频率提醒，已安全停止，请稍后再试',
+  safety_account_abnormal: '检测到账号异常提示，已安全停止，请先在浏览器核查账号状态',
+  safety_daily_limit: '已触达平台当日访问上限，已安全停止',
 }
 
 const BOSS_FILTER_FIELDS: Record<string, string> = {
@@ -420,6 +427,25 @@ export function collectionStopReasonLabel(reason?: string | null): string {
   })
   if (filterMessages.every(Boolean)) {
     return `${filterMessages.join('，')}，已安全停止`
+  }
+  const terminalMatch = /^connector_terminal:([A-Z0-9_]+):([a-z_]+):/.exec(clean)
+  if (terminalMatch) {
+    const [, code, op] = terminalMatch
+    if (code === 'CDP_TIMEOUT' && op === 'navigate') {
+      return '页面加载超时导致连接中断，可点击「继续原任务」接着采集'
+    }
+    if (code === 'CDP_DISCONNECTED' || code === 'IPC_EOF') {
+      return '浏览器调试连接已断开，请确认专用 Chrome 窗口仍在运行后重试或继续'
+    }
+    if (code === 'CDP_TIMEOUT' || code === 'IPC_TIMEOUT') {
+      return '浏览器响应超时，采集已安全停止'
+    }
+    if (code === 'TARGET_CLOSED') {
+      return '采集标签页已关闭，采集已停止'
+    }
+    if (code === 'UNAUTHORIZED_NAVIGATION') {
+      return '检测到未授权的页面跳转，已安全拦截并停止采集'
+    }
   }
   return Object.prototype.hasOwnProperty.call(COLLECTION_STOP_REASONS, clean)
     ? COLLECTION_STOP_REASONS[clean]

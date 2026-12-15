@@ -331,11 +331,18 @@ class SendRepository:
                 "SELECT status,count(*) AS count FROM send_tasks WHERE batch_id=? GROUP BY status",
                 (batch_id,),
             ).fetchall()
+            closed = int(
+                cx.execute(
+                    "SELECT count(*) FROM send_tasks WHERE batch_id=? AND status='failed' AND error_code='JOB_CLOSED'",
+                    (batch_id,),
+                ).fetchone()[0]
+            )
         if not rows:
             raise KeyError("SEND_BATCH_NOT_FOUND")
         for row in rows:
             counts[str(row["status"])] = int(row["count"])
         counts["total"] = sum(counts.values())
+        counts["closed"] = closed
         return counts
 
     def recent(self) -> list[dict[str, Any]]:

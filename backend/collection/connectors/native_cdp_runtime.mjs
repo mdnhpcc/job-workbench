@@ -23,6 +23,12 @@ function safetyPath(raw) {
   if (/login|signin/i.test(u.pathname)) return 'login_required';
   return '';
 }
+export function isReusableListUrl(raw, origin = 'https://www.zhipin.com') {
+  let u; try { u = new URL(raw); } catch { return false; }
+  if (u.origin !== origin || u.username || u.password) return false;
+  if (safetyPath(raw)) return false;
+  return ['/web/geek/job', '/web/geek/jobs'].includes(u.pathname);
+}
 function protocolClass(msg) {
   const text = String(msg.error?.message || '').toLowerCase();
   if (/execution context.*destroy/.test(text)) return 'context_destroyed';
@@ -143,12 +149,12 @@ export class NativeCDP {
       if (['Page.stopLoading','Target.closeTarget','Target.getTargetInfo'].includes(method)) this.diagnostic('cleanup_request', {id,method});
       const creating = method === 'Target.createTarget';
       if (creating) { this.creation = 'pending'; this.creationEnd = Date.now() + 5000; }
-      const maxTimeout = method === 'Page.navigate' ? 20000 : 6000;
+      const maxTimeout = method === 'Page.navigate' ? 30000 : 6000;
       const timer = setTimeout(() => {
         if (!creating) this.pending.delete(id);
         reject(new NativeError('CDP_TIMEOUT'));
       }, Math.max(1, Math.min(maxTimeout, timeout)));
-      const preciseCleanup = cleanup && ['Page.stopLoading','Target.closeTarget','Target.getTargetInfo'].includes(method);
+      const preciseCleanup = cleanup && ['Page.stopLoading','Fetch.disable','Target.detachFromTarget','Target.closeTarget','Target.getTargetInfo'].includes(method);
       this.pending.set(id, {resolve, reject, timer, method, cleanup:preciseCleanup});
       try { this.ws.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})})); }
       catch { clearTimeout(timer); this.pending.delete(id); reject(new NativeError('CDP_DISCONNECTED')); }
@@ -179,7 +185,7 @@ export class NativeCDP {
       evidence_category:'blocked_document_request',frame_kind:frameId && this.mainFrame ? 'subframe' : 'unknown',
       frame_id:frameId,url:raw});
   }
-  async init(cdp, testOrigin = null) {
+  async init(cdp, testOrigin = null, reuseTargetId = null) {
     const base = endpoint(cdp);
     if (testOrigin) endpoint(testOrigin);
     this.origin = testOrigin ? new URL(testOrigin).origin : 'https://www.zhipin.com';
@@ -252,17 +258,84 @@ export class NativeCDP {
       this.ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, {once:true});
       this.ws.addEventListener('error', () => { clearTimeout(timer); reject(new NativeError('CDP_DISCONNECTED')); }, {once:true});
     });
-    const created = await this.request('Target.createTarget', {url:'about:blank', background:true});
-    if (typeof created.targetId !== 'string' || !created.targetId) fail('TARGET_OWNERSHIP');
-    this.target = created.targetId;
-    if (this.closing) fail('COLLECTION_STOPPED');
-    this.session = (await this.request('Target.attachToTarget', {targetId:this.target, flatten:true})).sessionId;
-    if (typeof this.session !== 'string' || !this.session) fail('SESSION_OWNERSHIP');
+    let reused = false;
+    let currentUrl = '';
+    if (typeof reuseTargetId === 'string' && reuseTargetId.trim()) {
+      const candidateId = reuseTargetId.trim();
+      this.target = candidateId;
+      try {
+        const targetInfo = (await this.request('Target.getTargetInfo', {targetId: candidateId}, null, false, 1500)).targetInfo;
+        if (targetInfo && targetInfo.targetId === candidateId && targetInfo.type === 'page' && isReusableListUrl(targetInfo.url, this.origin)) {
+          const attached = await this.request('Target.attachToTarget', {targetId: candidateId, flatten: true}, null, false, 2000);
+          if (typeof attached.sessionId === 'string' && attached.sessionId) {
+            this.session = attached.sessionId;
+            this.creation = 'known';
+            this.navigated = true;
+            reused = true;
+            currentUrl = String(targetInfo.url || '');
+            this.notify({event: 'owned', target_id: this.target});
+          }
+        }
+      } catch {
+        // Target disappeared or is no longer reusable; fall through to creating a fresh owned tab.
+      }
+      if (!reused) {
+        this.target = null;
+        this.session = null;
+        this.creation = 'not_started';
+        if (this.closing) fail('COLLECTION_STOPPED');
+        if (this.fatal) throw this.fatal;
+      }
+    }
+    if (!reused) {
+      const created = await this.request('Target.createTarget', {url:'about:blank', background:true});
+      if (typeof created.targetId !== 'string' || !created.targetId) fail('TARGET_OWNERSHIP');
+      this.target = created.targetId;
+      if (this.closing) fail('COLLECTION_STOPPED');
+      this.session = (await this.request('Target.attachToTarget', {targetId:this.target, flatten:true})).sessionId;
+      if (typeof this.session !== 'string' || !this.session) fail('SESSION_OWNERSHIP');
+    }
     await this.request('Page.enable', {}, this.session);
+    if (reused) {
+      try {
+        const tree = await this.request('Page.getFrameTree', {}, this.session, false, 1500);
+        if (typeof tree?.frameTree?.frame?.id === 'string') this.mainFrame = tree.frameTree.frame.id;
+      } catch {}
+    }
     await this.request('Network.enable', {}, this.session);
     await this.request('Network.setBypassServiceWorker', {bypass:true}, this.session);
     await this.request('Fetch.enable', {patterns:[{urlPattern:'*', requestStage:'Request'}]}, this.session);
-    return {connected:true, target_id:this.target};
+    return {connected:true, target_id:this.target, reused, ...(currentUrl ? {current_url: currentUrl} : {})};
+  }
+  async closeTargetById(cdp, targetId, testOrigin = null) {
+    const base = endpoint(cdp);
+    if (testOrigin) endpoint(testOrigin);
+    if (typeof targetId !== 'string' || !targetId.trim()) fail('TARGET_OWNERSHIP');
+    const info = await version(base);
+    this.ws = new WebSocket(wsAddress(info.webSocketDebuggerUrl, base));
+    this.ws.addEventListener('message', event => {
+      if (Buffer.byteLength(String(event.data)) > MAX_MESSAGE) { this.freeze('CDP_MESSAGE_SIZE'); return; }
+      let msg; try { msg = JSON.parse(String(event.data)); } catch { this.freeze('CDP_PROTOCOL_ERROR'); return; }
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) { this.freeze('CDP_PROTOCOL_ERROR'); return; }
+      const p = this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id); clearTimeout(p.timer);
+      try {
+        if (p.method === 'Target.getTargetInfo' && msg.error && /no target with given id|target.*not found/i.test(String(msg.error.message || ''))) fail('TARGET_MISSING');
+        p.resolve(protocolResult(msg, p.method));
+      } catch(e) { p.reject(e); }
+    });
+    this.ws.addEventListener('close', () => { if (!this.closing) this.freeze('CDP_DISCONNECTED'); });
+    this.ws.addEventListener('error', () => { if (!this.closing) this.freeze('CDP_DISCONNECTED'); });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new NativeError('CDP_WS_TIMEOUT')), 2000);
+      this.ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, {once:true});
+      this.ws.addEventListener('error', () => { clearTimeout(timer); reject(new NativeError('CDP_DISCONNECTED')); }, {once:true});
+    });
+    this.target = targetId.trim();
+    this.creation = 'known';
+    const receipt = await this.close(false);
+    return {closed: receipt.owned_closed === true, target_id: this.target, state: receipt.state};
   }
   async navigate(url, timeout) {
     if (!allowed(url, 'document', 'GET', this.origin)) fail('UNAUTHORIZED_NAVIGATION');
@@ -316,18 +389,33 @@ export class NativeCDP {
     }
     return result.value;
   }
-  close() {
-    if (!this.closePromise) this.closePromise = this.closeOwned();
+  close(keepTarget = false) {
+    if (!this.closePromise) this.closePromise = this.closeOwned(keepTarget);
     return this.closePromise;
   }
-  async closeOwned() {
+  async closeOwned(keepTarget = false) {
     const cleanupStarted = Date.now(), cleanupEnd = cleanupStarted + 5000;
+    const canPreserve = Boolean(keepTarget && !this.fatal && this.target && this.ws?.readyState === 1);
     this.closing = true;
-    this.diagnostic('cleanup_begin', {creation:this.creation,loading:this.loadingFrames.size,network_pending:this.networkPending.size,fetch_paused:this.fetchPaused.size});
+    this.diagnostic('cleanup_begin', {creation:this.creation,keep_target:canPreserve,loading:this.loadingFrames.size,network_pending:this.networkPending.size,fetch_paused:this.fetchPaused.size});
     this.freeze('COLLECTION_STOPPED','cleanup_begin');
     while (this.creation === 'pending' && this.ws?.readyState === 1 && Date.now() < Math.min(this.creationEnd,cleanupEnd)) await new Promise(r => setTimeout(r, 20));
     if (this.creation === 'pending') this.creation = 'unknown';
     let closed = this.creation === 'not_started' ? true : null, closeAck = null;
+    if (canPreserve) {
+      if (this.session) {
+        try { await this.request('Fetch.disable', {}, this.session, true, Math.min(500, cleanupEnd - Date.now())); } catch {}
+        try { await this.request('Target.detachFromTarget', {sessionId: this.session}, null, true, Math.min(500, cleanupEnd - Date.now())); } catch {}
+      }
+      if (this.ws && this.ws.readyState !== 3) {
+        await new Promise(resolve => { const timer = setTimeout(resolve, 300); this.ws.addEventListener('close', () => { clearTimeout(timer); resolve(); }, {once:true}); try { this.ws.close(); } catch { clearTimeout(timer); resolve(); } });
+      }
+      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new NativeError('CDP_DISCONNECTED')); }
+      this.pending.clear();
+      const receipt = {owned_closed:true, target_preserved:true, target_id:this.target, close_ack:null, state:'preserved', transport_closed:!this.ws || this.ws.readyState === 3};
+      this.diagnostic('cleanup_end',{state:receipt.state,transport_closed:receipt.transport_closed,elapsed_ms:Date.now()-cleanupStarted});
+      return receipt;
+    }
     if (this.target && this.ws?.readyState === 1 && Date.now() < cleanupEnd) {
       let end = cleanupEnd;
       if (this.session) {
@@ -371,13 +459,13 @@ async function stdio() {
     process.stdout.write(line);
   };
   const client = new NativeCDP(send);
-  let buffer = Buffer.alloc(0), active = false, ending = false;
-  async function finish(id = null, reason = null) {
+  let buffer = Buffer.alloc(0), active = false, activeOp = null, ending = false, eofPending = false;
+  async function finish(id = null, reason = null, keepTarget = false) {
     if (ending) return;
     ending = true;
     const hard = setTimeout(() => process.exit(2), 7500);
     client.closing = true;
-    const result = await client.close();
+    const result = await client.close(keepTarget);
     if (!outputFailed) {
       const receipt = id === null ? {event:'closed',result,...(reason ? {error:reason} : {})} : {id,result};
       await new Promise(resolve => process.stdout.write(JSON.stringify(receipt)+'\n', resolve));
@@ -393,13 +481,18 @@ async function stdio() {
       const line = buffer.subarray(0,end); buffer = buffer.subarray(end+1);
       let msg; try { msg = JSON.parse(line.toString('utf8')); } catch { finish(null,'IPC_PROTOCOL_ERROR'); return; }
       if (!msg || typeof msg !== 'object' || Array.isArray(msg) || !Number.isSafeInteger(msg.id) || !msg.params || typeof msg.params !== 'object' || Array.isArray(msg.params)) { finish(null,'IPC_PROTOCOL_ERROR'); return; }
-      if (['close', 'cancel'].includes(msg.op)) { finish(msg.id); continue; }
+      if (['close', 'cancel'].includes(msg.op)) {
+        finish(msg.id, null, msg.op === 'close' && msg.params.keep_target === true);
+        continue;
+      }
       if (active || ending) { send({id:msg.id,error:'IPC_PROTOCOL_ERROR'}); continue; }
       active = true;
+      activeOp = msg.op;
       (async () => {
         try {
           let result;
-          if (msg.op === 'init' && !client.ws) result = await client.init(msg.params.cdp_url, msg.params.test_origin);
+          if (msg.op === 'init' && !client.ws) result = await client.init(msg.params.cdp_url, msg.params.test_origin, msg.params.reuse_target_id);
+          else if (msg.op === 'close_target' && !client.ws) result = await client.closeTargetById(msg.params.cdp_url, msg.params.target_id, msg.params.test_origin);
           else if (msg.op === 'navigate') {
             if (['list','detail','throttle'].includes(msg.params.phase)) client.phase=msg.params.phase;
             result = await client.navigate(msg.params.url, msg.params.timeout_ms);
@@ -417,11 +510,15 @@ async function stdio() {
           send(response);
           if (code === 'IPC_PROTOCOL_ERROR') finish(null,code);
         }
-        finally { active = false; }
+        finally {
+          active = false;
+          activeOp = null;
+          if (eofPending && !ending) finish();
+        }
       })();
     }
   });
-  process.stdin.on('end', () => finish());
+  process.stdin.on('end', () => { if (activeOp === 'close_target') eofPending = true; else finish(); });
   process.stdin.on('error', () => finish());
   process.stdout.on('error', () => { outputFailed = true; finish(); });
 }

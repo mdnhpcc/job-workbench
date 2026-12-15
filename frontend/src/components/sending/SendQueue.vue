@@ -121,9 +121,21 @@ function syncRunningPoll() {
   }
 }
 
+function isAttentionTask(item: SendTask): boolean {
+  return ATTENTION_STATUSES.has(item.status) && !(item.status === 'failed' && item.error_code === 'JOB_CLOSED')
+}
+
+function closedCount(summary: BatchSummary): number {
+  return Math.max(0, summary.closed ?? 0)
+}
+
+function actionableFailedCount(summary: BatchSummary): number {
+  return Math.max(0, summary.failed - closedCount(summary))
+}
+
 async function load() {
   try {
-    const tasks = (await recentSending()).filter(item => ATTENTION_STATUSES.has(item.status))
+    const tasks = (await recentSending()).filter(isAttentionTask)
     if (disposed) return
     const batchIds = [...new Set(tasks.map(item => item.batch_id))]
     const results = batchIds.length ? await Promise.all(batchIds.map(id => sendingBatchSummary(id))) : []
@@ -224,7 +236,10 @@ defineExpose({ load })
         <p v-if="summaries[batch.batchId]" class="batch-summary">
           总数 {{ summaries[batch.batchId].total }}
           · 成功 {{ summaries[batch.batchId].sent }}
-          · 失败 {{ summaries[batch.batchId].failed }}
+          <template v-if="closedCount(summaries[batch.batchId]) > 0">
+            · 关闭/停招 {{ closedCount(summaries[batch.batchId]) }}
+          </template>
+          · 失败 {{ actionableFailedCount(summaries[batch.batchId]) }}
           · 暂停 {{ summaries[batch.batchId].paused }}
           · 待核对 {{ summaries[batch.batchId].needs_review }}
           · 已取消 {{ summaries[batch.batchId].cancelled }}
