@@ -21,6 +21,7 @@ from backend.sending.connector import (
     target_matches,
 )
 from backend.sending.native_boss_cdp import (
+    NODE_ENV_ERROR_CODES,
     BossCdpDisconnectedError,
     BossCdpError,
     BossCdpTimeoutError,
@@ -1161,6 +1162,8 @@ class BossChatSession:
             self.close()
             if acted:
                 raise UnknownOutcome("SEND_CONFIRMATION_UNKNOWN") from exc
+            if exc.code in NODE_ENV_ERROR_CODES:
+                raise BeforeActionFailure(exc.code) from exc
             if exc.code == "LOOPBACK_CDP_REQUIRED":
                 raise BeforeActionFailure("LOOPBACK_CDP_REQUIRED") from exc
             if exc.code == "UNAUTHORIZED_NAVIGATION":

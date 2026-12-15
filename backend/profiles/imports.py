@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from xml.etree import ElementTree
+from xml.parsers import expat
 from pydantic import ValidationError
 
 from backend.profiles.schemas import CandidateFacts, NamedFact, ProjectFact, SourceRef, TextFact, WorkFact
@@ -23,6 +24,9 @@ from backend.profiles.schemas import CandidateFacts, NamedFact, ProjectFact, Sou
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_DOCX_UNCOMPRESSED = 64 * 1024 * 1024
 PARSE_TIMEOUT_SECONDS = 30
+_DOCX_XML_FORBIDDEN_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)", re.I)
+_OOXML_HYPERLINK_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+_SAFE_EXTERNAL_HYPERLINK_PREFIXES = ("http://", "https://", "mailto:")
 
 
 class ImportFailure(RuntimeError):
@@ -37,6 +41,8 @@ def _document_worker(sender, suffix: str, content: bytes) -> None:
             result = ImportManager._parse_md(content)
         elif suffix == ".docx":
             result = ImportManager._parse_docx(content)
+        elif suffix == ".pdf":
+            result = ImportManager._parse_pdf_with_pdfminer(content)
         else:
             raise ImportFailure("IMPORT_UNSUPPORTED")
         sender.send(("ok", result))
@@ -318,28 +324,78 @@ class ImportManager:
         return text, [f"line:{index}" for index, _ in enumerate(text.splitlines(), 1)]
 
     @staticmethod
+    def _parse_safe_xml(raw: bytes) -> ElementTree.Element:
+        if _DOCX_XML_FORBIDDEN_RE.search(raw):
+            raise ImportFailure("IMPORT_PARSE_FAILED")
+        forbidden = False
+
+        def _reject_dtd(*_args, **_kwargs) -> None:
+            nonlocal forbidden
+            forbidden = True
+            raise ImportFailure("IMPORT_PARSE_FAILED")
+
+        validator = expat.ParserCreate()
+        validator.StartDoctypeDeclHandler = _reject_dtd
+        validator.EntityDeclHandler = _reject_dtd
+        validator.UnparsedEntityDeclHandler = _reject_dtd
+        validator.ExternalEntityRefHandler = _reject_dtd
+        try:
+            validator.Parse(raw, True)
+            if forbidden:
+                raise ImportFailure("IMPORT_PARSE_FAILED")
+            return ElementTree.fromstring(raw)
+        except ImportFailure:
+            raise
+        except (ElementTree.ParseError, expat.ExpatError, ValueError) as exc:
+            raise ImportFailure("IMPORT_PARSE_FAILED") from exc
+
+    @staticmethod
+    def _validate_docx_relationships(rels: bytes) -> None:
+        root = ImportManager._parse_safe_xml(rels)
+        for elem in root.iter():
+            local = elem.tag.rsplit("}", 1)[-1] if "}" in elem.tag else elem.tag
+            if local.lower() != "relationship":
+                continue
+            attrs: dict[str, str] = {}
+            for k, v in elem.attrib.items():
+                key_lower = (k.rsplit("}", 1)[-1] if "}" in k else k).lower()
+                if key_lower in attrs:
+                    raise ImportFailure("IMPORT_PARSE_FAILED")
+                attrs[key_lower] = v
+            target_mode = (attrs.get("targetmode") or "").strip().lower()
+            if not target_mode or target_mode == "internal":
+                continue
+            if target_mode != "external":
+                raise ImportFailure("IMPORT_PARSE_FAILED")
+            rel_type = (attrs.get("type") or "").strip()
+            target = (attrs.get("target") or "").strip()
+            target_lower = target.lower()
+            if rel_type != _OOXML_HYPERLINK_REL_TYPE:
+                raise ImportFailure("IMPORT_PARSE_FAILED")
+            if not any(
+                target_lower.startswith(prefix) and len(target) > len(prefix)
+                for prefix in _SAFE_EXTERNAL_HYPERLINK_PREFIXES
+            ):
+                raise ImportFailure("IMPORT_PARSE_FAILED")
+
+    @staticmethod
     def _parse_docx(content: bytes) -> tuple[str, list[str]]:
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as archive:
-                total = sum(item.file_size for item in archive.infolist())
+                infos = archive.infolist()
+                total = sum(item.file_size for item in infos)
                 if total > MAX_DOCX_UNCOMPRESSED:
                     raise ImportFailure("CAPACITY_EXCEEDED")
-                if "word/document.xml" not in archive.namelist():
+                doc_infos = [info for info in infos if info.filename.lower() == "word/document.xml"]
+                if len(doc_infos) != 1 or doc_infos[0].filename != "word/document.xml":
                     raise ImportFailure("IMPORT_PARSE_FAILED")
-                for name in ("word/_rels/document.xml.rels", "_rels/.rels"):
-                    if name in archive.namelist():
-                        rels = archive.read(name)
-                        if b'TargetMode="External"' in rels or b"TargetMode='External'" in rels:
-                            raise ImportFailure("IMPORT_PARSE_FAILED")
-                xml = archive.read("word/document.xml")
+                for info in infos:
+                    if info.filename.lower().endswith(".rels"):
+                        ImportManager._validate_docx_relationships(archive.read(info))
+                xml = archive.read(doc_infos[0])
         except (zipfile.BadZipFile, KeyError) as exc:
             raise ImportFailure("IMPORT_PARSE_FAILED") from exc
-        if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
-            raise ImportFailure("IMPORT_PARSE_FAILED")
-        try:
-            root = ElementTree.fromstring(xml)
-        except ElementTree.ParseError as exc:
-            raise ImportFailure("IMPORT_PARSE_FAILED") from exc
+        root = ImportManager._parse_safe_xml(xml)
         ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
         paragraphs: list[str] = []
         for paragraph in root.iter(f"{ns}p"):
@@ -358,9 +414,41 @@ class ImportManager:
             locators.append(f"paragraph:{len(locators) + 1}" + (":heading" if heading else ""))
         return "\n".join(paragraphs), locators
 
+    @staticmethod
+    def _build_pdf_locators(text: str) -> list[str]:
+        lines = text.splitlines(keepends=True)
+        page, locators = 1, []
+        for index, line in enumerate(lines, 1):
+            locators.append(f"page:{page}:line:{index}")
+            page += line.count("\f")
+        return locators
+
+    @staticmethod
+    def _parse_pdf_with_pdfminer(content: bytes) -> tuple[str, list[str]]:
+        from pdfminer.high_level import extract_text
+        from pdfminer.pdfdocument import (
+            PDFEncryptionError,
+            PDFPasswordIncorrect,
+            PDFTextExtractionNotAllowed,
+        )
+        from pdfminer.pdfparser import PDFSyntaxError
+        from pdfminer.psparser import PSEOF, PSSyntaxError
+
+        try:
+            text = extract_text(io.BytesIO(content))
+        except (PDFPasswordIncorrect, PDFEncryptionError, PDFTextExtractionNotAllowed) as exc:
+            raise ImportFailure("IMPORT_PDF_ENCRYPTED") from exc
+        except (PDFSyntaxError, PSEOF, PSSyntaxError, TypeError, ValueError, KeyError, IndexError) as exc:
+            raise ImportFailure("IMPORT_PDF_DAMAGED") from exc
+        except Exception as exc:
+            raise ImportFailure("IMPORT_PDF_DAMAGED") from exc
+        if not text.strip():
+            raise ImportFailure("IMPORT_PDF_NO_TEXT")
+        return text, ImportManager._build_pdf_locators(text)
+
     def _parse_pdf(self, path: Path) -> tuple[str, list[str]]:
         if not self.pdftotext_path.is_file():
-            raise ImportFailure("IMPORT_UNSUPPORTED")
+            return parse_document_with_timeout(".pdf", path.read_bytes())
         try:
             result = subprocess.run(
                 [str(self.pdftotext_path), "-enc", "UTF-8", "-layout", str(path), "-"],
@@ -379,12 +467,7 @@ class ImportManager:
             raise ImportFailure("IMPORT_PARSE_FAILED") from exc
         if not text.strip():
             raise ImportFailure("IMPORT_PDF_NO_TEXT")
-        lines = text.splitlines(keepends=True)
-        page, locators = 1, []
-        for index, line in enumerate(lines, 1):
-            locators.append(f"page:{page}:line:{index}")
-            page += line.count("\f")
-        return text, locators
+        return text, self._build_pdf_locators(text)
 
 
 HEADINGS = {

@@ -22,6 +22,7 @@ from backend.settings.connectivity import (
     DEFAULT_DAILY_SEND_LIMIT,
     ChromeCdpStore,
     build_chrome_launch_command,
+    detect_chrome_executable,
     read_boss_activity_today,
     test_chrome_cdp as probe_chrome_cdp,
     test_deepseek_api_key as probe_deepseek_api_key,
@@ -440,3 +441,39 @@ def test_boss_connector_dynamic_resolver_and_settings_routes(tmp_path: Path, mon
         no_cdp = client.post("/api/sending/batches/missing-batch/run", headers=headers, json={})
         assert no_cdp.status_code == 409
         assert no_cdp.json()["error"]["code"] == "CDP_URL_REQUIRED"
+
+
+def test_detect_chrome_executable_and_launch_command_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.settings import connectivity
+
+    # 1. Detects Chrome from standard Program Files path and quotes path properly
+    pf_root = tmp_path / "Program Files"
+    fake_chrome = pf_root / "Google" / "Chrome" / "Application" / "chrome.exe"
+    fake_chrome.parent.mkdir(parents=True)
+    fake_chrome.write_bytes(b"chrome")
+
+    monkeypatch.setenv("PROGRAMFILES", str(pf_root))
+    monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setattr(connectivity.shutil, "which", lambda _name: None)
+
+    detected = detect_chrome_executable()
+    assert detected == fake_chrome
+
+    proj = tmp_path / "proj"
+    cmd_detected = build_chrome_launch_command(9223, proj)
+    assert f"Start-Process '{fake_chrome}'" in cmd_detected
+    assert "--remote-debugging-port=9223" in cmd_detected
+    assert str(proj / "work" / "chrome-cdp-profile") in cmd_detected
+
+    # 2. Properly escapes single quotes in detected executable path
+    quoted_chrome = tmp_path / "O'Brien Chrome" / "chrome.exe"
+    cmd_quoted = build_chrome_launch_command(9225, proj, chrome_executable=quoted_chrome)
+    assert f"Start-Process '{str(quoted_chrome).replace(chr(39), chr(39) * 2)}'" in cmd_quoted
+
+    # 3. Falls back smoothly to short `chrome` command when Chrome is not detected anywhere
+    monkeypatch.setattr(connectivity, "detect_chrome_executable", lambda: None)
+    cmd_fallback = build_chrome_launch_command(9223, proj)
+    assert cmd_fallback.startswith("Start-Process chrome -ArgumentList ")
+    assert "--remote-debugging-port=9223" in cmd_fallback
+    assert str(proj / "work" / "chrome-cdp-profile") in cmd_fallback

@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from backend.collection.connectors.native_cdp import PROJECT_ROOT, verified_node
+from backend.collection.connectors.native_cdp import NODE_ENV_ERROR_CODES, PROJECT_ROOT, verified_node
 from backend.runtime_paths import guarded_project_path
 
 
@@ -91,7 +91,13 @@ class NativeBossCdpClient:
         if self._process is not None:
             return
         self._session_deadline = time.monotonic() + self._max_session_seconds
-        binary = verified_node()
+        try:
+            binary = verified_node()
+        except ValueError as exc:
+            code = str(exc)
+            if code in NODE_ENV_ERROR_CODES:
+                raise BossCdpError(code) from exc
+            raise
         runtime_path = guarded_project_path(PROJECT_ROOT, Path(__file__).with_name("native_boss_cdp_runtime.mjs"))
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("NODE_", "NPM_", "UV_"))}
         self._process = subprocess.Popen(

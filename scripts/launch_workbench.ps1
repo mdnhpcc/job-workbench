@@ -16,6 +16,10 @@ try {
 }
 
 $ProjectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$MinPythonMajor = 3
+$MinPythonMinor = 11
+$MaxPythonExclusiveMinor = 15
+$MirrorPyPiIndex = 'https://pypi.tuna.tsinghua.edu.cn/simple'
 
 function Fail([string]$Category, [string]$Message) {
     [Console]::Error.WriteLine("$Category`: $Message")
@@ -74,6 +78,169 @@ function Ensure-Directory([string]$BaseDir, [string]$DirPath, [string]$Label) {
     New-Item -ItemType Directory -Path $DirPath -Force | Out-Null
 }
 
+function Test-PythonVersion([string]$Executable, [string[]]$PrefixArgs) {
+    $ProbeArgs = @()
+    if ($null -ne $PrefixArgs -and $PrefixArgs.Count -gt 0) {
+        $ProbeArgs += $PrefixArgs
+    }
+    $ProbeArgs += @('-c', "import sys; print('%d.%d.%d' % sys.version_info[:3])")
+    try {
+        $Output = & $Executable @ProbeArgs 2>$null
+        $ExitCode = $LASTEXITCODE
+    } catch {
+        return @{ found = $false; supported = $false; version = '' }
+    }
+    if ($ExitCode -ne 0) {
+        return @{ found = $false; supported = $false; version = '' }
+    }
+    $VersionLine = ''
+    foreach ($Line in @($Output)) {
+        $Trimmed = ([string]$Line).Trim()
+        if ($Trimmed -match '^(\d+)\.(\d+)\.(\d+)$') {
+            $VersionLine = $Trimmed
+            $Major = [int]$Matches[1]
+            $Minor = [int]$Matches[2]
+            $Supported = ($Major -eq $MinPythonMajor) -and ($Minor -ge $MinPythonMinor) -and ($Minor -lt $MaxPythonExclusiveMinor)
+            return @{
+                found = $true
+                supported = $Supported
+                version = $VersionLine
+                major = $Major
+                minor = $Minor
+            }
+        }
+    }
+    return @{ found = $false; supported = $false; version = '' }
+}
+
+function Test-RuntimeDepsReady([string]$PythonExe, [string[]]$PrefixArgs) {
+    $ProbeArgs = @()
+    if ($null -ne $PrefixArgs -and $PrefixArgs.Count -gt 0) {
+        $ProbeArgs += $PrefixArgs
+    }
+    $ProbeArgs += @('-c', 'import fastapi, uvicorn, pydantic, playwright, pdfminer, pypdfium2, PIL')
+    try {
+        $null = & $PythonExe @ProbeArgs 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function Get-ProjectRuntimeDependencies([string]$PyProjectFile) {
+    if (-not (Test-Path -LiteralPath $PyProjectFile -PathType Leaf)) {
+        Fail 'ENV_NOT_READY' "未找到依赖声明文件：$PyProjectFile"
+    }
+    $Raw = Get-Content -Raw -LiteralPath $PyProjectFile -Encoding UTF8
+    $BlockMatch = [System.Text.RegularExpressions.Regex]::Match(
+        $Raw,
+        '(?ms)^dependencies\s*=\s*\[(?<body>.*?)\]'
+    )
+    if (-not $BlockMatch.Success) {
+        Fail 'ENV_NOT_READY' "无法从 pyproject.toml 解析运行依赖列表。"
+    }
+    $Deps = @()
+    foreach ($ItemMatch in [System.Text.RegularExpressions.Regex]::Matches($BlockMatch.Groups['body'].Value, '"([^"]+)"')) {
+        $Val = $ItemMatch.Groups[1].Value.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($Val)) {
+            $Deps += $Val
+        }
+    }
+    if ($Deps.Count -eq 0) {
+        Fail 'ENV_NOT_READY' "pyproject.toml 中的运行依赖列表为空。"
+    }
+    return $Deps
+}
+
+function Find-SystemPython() {
+    $Candidates = @()
+    foreach ($Name in @('python', 'python3')) {
+        $Cmd = Get-Command $Name -ErrorAction SilentlyContinue
+        if ($null -ne $Cmd -and -not [string]::IsNullOrWhiteSpace($Cmd.Source)) {
+            $Candidates += @{ exe = $Cmd.Source; prefix = @() }
+        }
+    }
+    $PyLauncher = Get-Command 'py' -ErrorAction SilentlyContinue
+    if ($null -ne $PyLauncher -and -not [string]::IsNullOrWhiteSpace($PyLauncher.Source)) {
+        foreach ($Tag in @('-3.14', '-3.13', '-3.12', '-3.11', '-3')) {
+            $Candidates += @{ exe = $PyLauncher.Source; prefix = @($Tag) }
+        }
+    }
+
+    $UnsupportedVersion = ''
+    foreach ($Candidate in $Candidates) {
+        $Info = Test-PythonVersion $Candidate.exe $Candidate.prefix
+        if (-not $Info.found) { continue }
+        if ($Info.supported) {
+            return @{
+                found = $true
+                supported = $true
+                exe = $Candidate.exe
+                prefix = $Candidate.prefix
+                version = $Info.version
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($UnsupportedVersion)) {
+            $UnsupportedVersion = $Info.version
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($UnsupportedVersion)) {
+        return @{
+            found = $true
+            supported = $false
+            exe = ''
+            prefix = @()
+            version = $UnsupportedVersion
+        }
+    }
+    return @{ found = $false; supported = $false; exe = ''; prefix = @(); version = '' }
+}
+
+function Sync-EnvWithUv([string]$UvExe, [string]$LockFile, [string]$CleanupDirOnFail = '') {
+    $SyncArgs = @('sync', '--no-dev')
+    if (Test-Path -LiteralPath $LockFile -PathType Leaf) {
+        $SyncArgs = @('sync', '--frozen', '--no-dev')
+    }
+    Write-Output "首次启动或依赖更新：正在通过 uv 按锁文件同步项目独立环境 .venv，请耐心等待..."
+    Push-Location $ProjectRoot
+    try {
+        & $UvExe @SyncArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Output "官方 PyPI 源同步失败，正在自动切换清华镜像源重试..."
+            $MirrorSyncArgs = @($SyncArgs + @('--default-index', $MirrorPyPiIndex))
+            & $UvExe @MirrorSyncArgs
+            if ($LASTEXITCODE -ne 0) {
+                $ExitCode = $LASTEXITCODE
+                if (-not [string]::IsNullOrWhiteSpace($CleanupDirOnFail) -and (Test-Path -LiteralPath $CleanupDirOnFail)) {
+                    Remove-Item -LiteralPath $CleanupDirOnFail -Recurse -Force -ErrorAction SilentlyContinue
+                }
+                Fail 'ENV_BOOTSTRAP_FAILED' "通过 uv 同步运行依赖失败（官方源与清华镜像源均失败，退出码 $ExitCode）。请检查网络连接后重试，或在终端手动执行：uv $($SyncArgs -join ' ') --default-index $MirrorPyPiIndex"
+            }
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
+function Install-DepsIntoVenv([string]$VenvPython, [string]$PyProjectFile, [string]$CleanupDirOnFail = '') {
+    $RuntimeDeps = Get-ProjectRuntimeDependencies $PyProjectFile
+    Write-Output "正在向项目独立环境 .venv 安装运行依赖（官方 PyPI 源），预计需要 1-3 分钟，请耐心等待..."
+    & $VenvPython -m pip install --disable-pip-version-check @RuntimeDeps
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "官方 PyPI 源下载失败，正在自动切换清华镜像源重试..."
+        & $VenvPython -m pip install --disable-pip-version-check -i $MirrorPyPiIndex @RuntimeDeps
+        if ($LASTEXITCODE -ne 0) {
+            $ExitCode = $LASTEXITCODE
+            $ManualCmd = ".venv\Scripts\python.exe -m pip install -i $MirrorPyPiIndex $($RuntimeDeps -join ' ')"
+            if (-not [string]::IsNullOrWhiteSpace($CleanupDirOnFail) -and (Test-Path -LiteralPath $CleanupDirOnFail)) {
+                Remove-Item -LiteralPath $CleanupDirOnFail -Recurse -Force -ErrorAction SilentlyContinue
+                $ManualCmd = "python -m venv .venv ; $ManualCmd"
+            }
+            Fail 'ENV_BOOTSTRAP_FAILED' "向 .venv 安装 Python 依赖失败（官方源与清华镜像源均失败，退出码 $ExitCode）。请检查网络后重试，或手动执行：$ManualCmd"
+        }
+    }
+}
+
 if ($Port -lt 1 -or $Port -gt 65535) {
     Fail 'VALIDATION_ERROR' "无效端口号：$Port（允许范围 1-65535）"
 }
@@ -106,49 +273,75 @@ if (-not (Test-Path -LiteralPath $FrontendDistIndex -PathType Leaf)) {
     Fail 'FRONTEND_DIST_MISSING' '未找到前端页面构建产物（frontend/dist/index.html）。请先构建前端页面或使用已包含 frontend/dist 的 Release 包。'
 }
 
+# Set interpreter isolation env vars BEFORE probing dependencies so user site-packages cannot mask missing deps.
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+
 $PythonRunnerKind = ''
 $PythonCommand = ''
 $PythonPrefixArgs = @()
+$PythonVersionText = ''
+$NeedsBootstrap = $false
 
 $BundledVenvPython = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'work\environment\venv\Scripts\python.exe'))
-$LocalVenvPython = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot '.venv\Scripts\python.exe'))
+$LocalVenvDir = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot '.venv'))
+$LocalVenvPython = [System.IO.Path]::GetFullPath((Join-Path $LocalVenvDir 'Scripts\python.exe'))
 $PyProjectPath = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'pyproject.toml'))
+$UvLockPath = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'uv.lock'))
+$UvCmd = Get-Command uv -ErrorAction SilentlyContinue
 
 if (Test-Path -LiteralPath $BundledVenvPython -PathType Leaf) {
     $PythonRunnerKind = 'bundled-venv'
     $PythonCommand = $BundledVenvPython
+    $BundledInfo = Test-PythonVersion $BundledVenvPython @()
+    if ($BundledInfo.found) {
+        $PythonVersionText = $BundledInfo.version
+    }
 } elseif (Test-Path -LiteralPath $LocalVenvPython -PathType Leaf) {
+    $LocalInfo = Test-PythonVersion $LocalVenvPython @()
+    if ($LocalInfo.found -and (-not $LocalInfo.supported)) {
+        Fail 'PYTHON_VERSION_UNSUPPORTED' "检测到项目 .venv 使用的 Python 版本为 $($LocalInfo.version)，本项目需要 Python 3.11–3.14。请删除 .venv 目录后重新双击启动。"
+    }
     $PythonRunnerKind = 'local-venv'
     $PythonCommand = $LocalVenvPython
+    if ($LocalInfo.found) {
+        $PythonVersionText = $LocalInfo.version
+    }
+    if (-not (Test-RuntimeDepsReady $LocalVenvPython @())) {
+        $NeedsBootstrap = $true
+    }
+} elseif ($null -ne $UvCmd -and (Test-Path -LiteralPath $PyProjectPath -PathType Leaf)) {
+    $PythonRunnerKind = 'uv'
+    $PythonCommand = $UvCmd.Source
+    $PythonPrefixArgs = @('run', '--no-dev', 'python')
+    $NeedsBootstrap = $true
 } else {
-    $UvCmd = Get-Command uv -ErrorAction SilentlyContinue
-    if ($null -ne $UvCmd -and (Test-Path -LiteralPath $PyProjectPath -PathType Leaf)) {
-        $PythonRunnerKind = 'uv'
-        $PythonCommand = $UvCmd.Source
-        $PythonPrefixArgs = @('run', 'python')
-    } else {
-        $SysPython = Get-Command python -ErrorAction SilentlyContinue
-        if ($null -ne $SysPython) {
-            $PythonRunnerKind = 'system-python'
-            $PythonCommand = $SysPython.Source
-        } else {
-            $BootstrapScript = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'scripts\bootstrap_environment.ps1'))
-            $Hint = "未检测到可用的 Python 运行环境（已依次检查 work/environment/venv、.venv、uv 与系统 python）。请根据 pyproject.toml 安装依赖"
-            if (Test-Path -LiteralPath $BootstrapScript -PathType Leaf) {
-                $Hint = "$Hint，或运行 scripts\bootstrap_environment.ps1 初始化离线环境。"
-            } else {
-                $Hint = "$Hint（例如执行 uv sync 或创建 .venv 后重试）。"
-            }
-            Fail 'ENV_NOT_READY' $Hint
+    $SysPy = Find-SystemPython
+    if ($SysPy.found -and $SysPy.supported) {
+        $PythonRunnerKind = 'system-python'
+        $PythonCommand = $SysPy.exe
+        $PythonPrefixArgs = $SysPy.prefix
+        $PythonVersionText = $SysPy.version
+        if (-not (Test-RuntimeDepsReady $SysPy.exe $SysPy.prefix)) {
+            $NeedsBootstrap = $true
         }
+    } elseif ($SysPy.found -and (-not $SysPy.supported)) {
+        Fail 'PYTHON_VERSION_UNSUPPORTED' "检测到本机 Python 版本为 $($SysPy.version)，本项目需要 Python 3.11–3.14（或安装 uv 自动管理 Python：winget install astral-sh.uv）。请升级 Python 或安装 uv 后重试。"
+    } else {
+        $BootstrapScript = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'scripts\bootstrap_environment.ps1'))
+        $Hint = '未检测到可用的 Python 3.11–3.14 或 uv 运行环境（已依次检查 work/environment/venv、.venv、uv 与系统 python）。请先安装 uv（推荐：winget install astral-sh.uv）或安装 Python 3.11–3.14 后重新双击启动'
+        if (Test-Path -LiteralPath $BootstrapScript -PathType Leaf) {
+            $Hint = "$Hint，或运行 scripts\bootstrap_environment.ps1 初始化离线环境。"
+        } else {
+            $Hint = "$Hint。"
+        }
+        Fail 'ENV_NOT_READY' $Hint
     }
 }
 
 $env:JOB_WORKBENCH_TASK_ROOT = $ResolvedTaskRoot
 $env:JOB_WORKBENCH_RUNTIME_ROOT = $ResolvedRuntimeRoot
 $env:JOB_WORKBENCH_ADAPTER_MODE = $AdapterMode
-$env:PYTHONNOUSERSITE = '1'
-$env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONPATH = $ProjectRoot
 
 $BrowsersDir = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'work\environment\browsers'))
@@ -175,6 +368,8 @@ if ($CheckOnly) {
         status = 'ok'
         python_kind = $PythonRunnerKind
         python = $PythonCommand
+        python_version = $PythonVersionText
+        needs_bootstrap = $NeedsBootstrap
         task_root = $ResolvedTaskRoot
         runtime_root = $ResolvedRuntimeRoot
         frontend_dist = $FrontendDistIndex
@@ -184,6 +379,50 @@ if ($CheckOnly) {
     }
     Write-Output ("launch-check-ok " + ($Summary | ConvertTo-Json -Compress))
     exit 0
+}
+
+if ($NeedsBootstrap) {
+    if ($PythonRunnerKind -eq 'uv') {
+        Sync-EnvWithUv $UvCmd.Source $UvLockPath $LocalVenvDir
+        if (Test-Path -LiteralPath $LocalVenvPython -PathType Leaf) {
+            $PythonRunnerKind = 'local-venv'
+            $PythonCommand = $LocalVenvPython
+            $PythonPrefixArgs = @()
+        }
+    } elseif ($PythonRunnerKind -eq 'local-venv') {
+        if ($null -ne $UvCmd -and (Test-Path -LiteralPath $PyProjectPath -PathType Leaf)) {
+            Sync-EnvWithUv $UvCmd.Source $UvLockPath
+        } else {
+            Install-DepsIntoVenv $LocalVenvPython $PyProjectPath
+        }
+        if (-not (Test-RuntimeDepsReady $LocalVenvPython @())) {
+            Fail 'ENV_BOOTSTRAP_FAILED' '独立环境 .venv 依赖同步完成但导入校验仍未通过，请删除 .venv 后重新双击启动。'
+        }
+    } elseif ($PythonRunnerKind -eq 'system-python') {
+        Write-Output "首次启动：正在使用本机 Python $PythonVersionText 在项目目录创建独立环境 .venv..."
+        $VenvArgs = @()
+        if ($PythonPrefixArgs.Count -gt 0) {
+            $VenvArgs += $PythonPrefixArgs
+        }
+        $VenvArgs += @('-m', 'venv', $LocalVenvDir)
+        & $PythonCommand @VenvArgs
+        if ($LASTEXITCODE -ne 0 -or (-not (Test-Path -LiteralPath $LocalVenvPython -PathType Leaf))) {
+            if (Test-Path -LiteralPath $LocalVenvDir) {
+                Remove-Item -LiteralPath $LocalVenvDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Fail 'ENV_BOOTSTRAP_FAILED' "创建项目独立环境 .venv 失败（退出码 $LASTEXITCODE）。请确认当前 Python 安装包含 venv 与 pip 模块，或改用 uv 启动。"
+        }
+        Install-DepsIntoVenv $LocalVenvPython $PyProjectPath $LocalVenvDir
+        if (-not (Test-RuntimeDepsReady $LocalVenvPython @())) {
+            if (Test-Path -LiteralPath $LocalVenvDir) {
+                Remove-Item -LiteralPath $LocalVenvDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Fail 'ENV_BOOTSTRAP_FAILED' '独立环境 .venv 依赖安装完成后校验未通过，请检查上方输出。'
+        }
+        $PythonRunnerKind = 'local-venv'
+        $PythonCommand = $LocalVenvPython
+        $PythonPrefixArgs = @()
+    }
 }
 
 $ServerArgs = @()

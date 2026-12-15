@@ -248,3 +248,26 @@ def test_native_boss_cdp_client_unreachable_fails_fast_and_cleans_child():
         with NativeBossCdpClient("http://127.0.0.1:1", max_session_seconds=5.0):
             pass
     assert time.monotonic() - t0 < 5.0
+
+
+@pytest.mark.parametrize(
+    "err_code",
+    ["NODE_ENVIRONMENT_INVALID", "NODE_VERSION_UNSUPPORTED", "NODE_HASH_MISMATCH", "NODE_MANIFEST_INVALID"],
+)
+def test_sending_connector_propagates_node_environment_error_codes(
+    monkeypatch: pytest.MonkeyPatch,
+    err_code: str,
+) -> None:
+    from backend.sending import native_boss_cdp
+
+    def _fail_node(*_a, **_kw):
+        raise ValueError(err_code)
+
+    monkeypatch.setattr(native_boss_cdp, "verified_node", _fail_node)
+    connector = BossChatConnector("http://127.0.0.1:9223")
+    with pytest.raises(BeforeActionFailure, match=err_code):
+        connector.perform(
+            {"job_url": "https://www.zhipin.com/job_detail/node-err.html", "company": "虚构科技"},
+            "text",
+            "您好",
+        )

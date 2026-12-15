@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import shutil
 import uuid
 from collections.abc import Callable
 from contextlib import closing
@@ -61,10 +62,60 @@ def validate_chrome_cdp_url(raw: str) -> str:
     return f"http://{parsed.hostname}:{port}"
 
 
-def build_chrome_launch_command(port: int, project_root: Path) -> str:
+def detect_chrome_executable() -> Path | None:
+    """Detect an installed Google Chrome executable from standard Windows paths or PATH."""
+    seen: set[str] = set()
+    candidates: list[Path] = []
+
+    def _add(raw: str | Path | None) -> None:
+        if not raw:
+            return
+        text = str(raw).strip()
+        if not text:
+            return
+        key = text.lower() if os.name == "nt" else text
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(Path(text))
+
+    if os.name == "nt":
+        for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.environ.get(env_key, "").strip()
+            if base:
+                _add(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
+        _add(Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"))
+        _add(Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"))
+
+    for name in ("chrome", "chrome.exe", "google-chrome", "chromium"):
+        found = shutil.which(name)
+        if found:
+            _add(found)
+
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def build_chrome_launch_command(
+    port: int,
+    project_root: Path,
+    *,
+    chrome_executable: Path | None = None,
+) -> str:
     """Return the PowerShell Start-Process command for the dedicated Chrome CDP profile."""
-    profile_dir = str(project_root / "work" / "chrome-cdp-profile")
-    return f"Start-Process chrome -ArgumentList '--remote-debugging-port={port}', '--user-data-dir=\"{profile_dir}\"'"
+    profile_dir = str(project_root / "work" / "chrome-cdp-profile").replace("'", "''")
+    resolved_chrome = chrome_executable if chrome_executable is not None else detect_chrome_executable()
+    if resolved_chrome is not None:
+        escaped_exe = str(resolved_chrome).replace("'", "''")
+        target = f"'{escaped_exe}'"
+    else:
+        target = "chrome"
+    return f"Start-Process {target} -ArgumentList '--remote-debugging-port={port}', '--user-data-dir=\"{profile_dir}\"'"
 
 
 class ChromeCdpStore:

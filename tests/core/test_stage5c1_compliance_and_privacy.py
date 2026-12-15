@@ -101,13 +101,15 @@ def test_zero_pymupdf_in_locks_manifest_venv_and_code() -> None:
     manifest = json.loads((ROOT / "config/environment-manifest.json").read_text(encoding="utf-8"))
     assert manifest["pdf_parser"]["name"] == "pdfminer.six"
     assert manifest["pdf_parser"]["license"] == "MIT"
+    assert manifest["pdf_rasterizer"]["name"] == "pypdfium2"
+    assert "Apache-2.0" in manifest["pdf_rasterizer"]["license"]
     assert manifest["image_decoder"]["name"] == "Pillow"
     assert manifest["image_decoder"]["license"] == "MIT-CMU"
     assert manifest["pdf_test_writer"]["name"] == "pypdf"
     assert manifest["pdf_test_writer"]["license"] == "BSD-3-Clause"
 
     assert importlib.util.find_spec("pymupdf") is None
-    for module_name in ("PIL", "pdfminer", "pypdf"):
+    for module_name in ("PIL", "pdfminer", "pypdf", "pypdfium2"):
         assert importlib.import_module(module_name) is not None
 
     import_pattern = re.compile(r"^\s*(?:import\s+pymupdf\b|from\s+pymupdf\b)", re.M)
@@ -120,7 +122,7 @@ def test_zero_pymupdf_in_locks_manifest_venv_and_code() -> None:
 def test_third_party_notices_updated_and_legacy_outputs_removed() -> None:
     notices = (ROOT / "docs/third-party-notices.md").read_text(encoding="utf-8")
     assert "PolyForm Noncommercial License 1.0.0" in notices
-    for component in ("Pillow", "pdfminer.six", "pypdf"):
+    for component in ("Pillow", "pdfminer.six", "pypdfium2", "pypdf"):
         assert component in notices
     assert "pymupdf" not in notices.lower()
 

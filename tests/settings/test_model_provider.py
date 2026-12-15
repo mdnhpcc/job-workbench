@@ -208,7 +208,7 @@ def test_provider_keeps_deepseek_params_and_strips_for_non_deepseek(tmp_path: Pa
         captured.append((req.full_url, json.loads(req.data.decode("utf-8"))))
         return 200, _chat_ok_payload('{"ok":true}')
 
-    # 1. DeepSeek official with custom model keeps thinking & reasoning_effort.
+    # 1. DeepSeek official with custom model keeps max_tokens=24000, thinking & reasoning_effort.
     ds_provider = DeepSeekJSONProvider(
         lambda: secret,
         transport,
@@ -217,55 +217,49 @@ def test_provider_keeps_deepseek_params_and_strips_for_non_deepseek(tmp_path: Pa
     )
     ds_provider.invoke("sys", "usr", reasoning_effort="high", thinking_enabled=True)
 
-    # 2. OpenAI omits thinking & reasoning_effort and routes to /v1/chat/completions.
-    oa_provider = DeepSeekJSONProvider(
-        lambda: secret,
-        transport,
-        observability=obs,
-        config_reader=lambda: {"base_url": "https://api.openai.com/v1", "model": "gpt-4.1-mini"},
-    )
-    oa_provider.invoke("sys", "usr", reasoning_effort="high", thinking_enabled=True)
-
-    # 3. Qwen DashScope omits thinking & reasoning_effort.
-    qw_provider = DeepSeekJSONProvider(
-        lambda: secret,
-        transport,
-        observability=obs,
-        config_reader=lambda: {
-            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "model": "qwen-plus",
-        },
-    )
-    qw_provider.invoke("sys", "usr", reasoning_effort="low", thinking_enabled=False)
-
-    # 4. Local loopback Ollama/vLLM omits thinking & reasoning_effort.
-    local_provider = DeepSeekJSONProvider(
-        lambda: secret,
-        transport,
-        observability=obs,
-        config_reader=lambda: {"base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:14b"},
-    )
-    local_provider.invoke("sys", "usr", reasoning_effort="high", thinking_enabled=True)
+    # 2. All non-DeepSeek OpenAI-compatible presets omit max_tokens, thinking & reasoning_effort.
+    non_deepseek_cases = [
+        ("https://api.openai.com/v1", "gpt-4.1-mini", "high", True),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "low", False),
+        ("https://open.bigmodel.cn/api/paas/v4", "glm-4-plus", "high", True),
+        ("https://api.moonshot.cn/v1", "moonshot-v1-8k", "low", True),
+        ("https://openrouter.ai/api/v1", "openai/gpt-4.1-mini", "high", True),
+        ("http://127.0.0.1:11434/v1", "qwen2.5:14b", "high", True),
+    ]
+    for base_url, model_name, effort, thinking_enabled in non_deepseek_cases:
+        provider = DeepSeekJSONProvider(
+            lambda: secret,
+            transport,
+            observability=obs,
+            config_reader=lambda u=base_url, m=model_name: {"base_url": u, "model": m},
+        )
+        provider.invoke("sys", "usr", reasoning_effort=effort, thinking_enabled=thinking_enabled)
 
     assert captured[0][0] == "https://api.deepseek.com/chat/completions"
     assert captured[0][1]["model"] == "deepseek-chat"
+    assert captured[0][1]["max_tokens"] == 24000
     assert captured[0][1]["thinking"] == {"type": "enabled"}
     assert captured[0][1]["reasoning_effort"] == "high"
+    assert captured[0][1]["response_format"] == {"type": "json_object"}
+    assert captured[0][1]["stream"] is False
+    assert captured[0][1]["messages"] == [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "usr"},
+    ]
 
-    assert captured[1][0] == "https://api.openai.com/v1/chat/completions"
-    assert captured[1][1]["model"] == "gpt-4.1-mini"
-    assert "thinking" not in captured[1][1]
-    assert "reasoning_effort" not in captured[1][1]
-
-    assert captured[2][0] == "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
-    assert captured[2][1]["model"] == "qwen-plus"
-    assert "thinking" not in captured[2][1]
-    assert "reasoning_effort" not in captured[2][1]
-
-    assert captured[3][0] == "http://127.0.0.1:11434/v1/chat/completions"
-    assert captured[3][1]["model"] == "qwen2.5:14b"
-    assert "thinking" not in captured[3][1]
-    assert "reasoning_effort" not in captured[3][1]
+    for idx, (base_url, model_name, _effort, _thinking) in enumerate(non_deepseek_cases, start=1):
+        url, body = captured[idx]
+        assert url == f"{base_url}/chat/completions"
+        assert body["model"] == model_name
+        assert body["messages"] == [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "usr"},
+        ]
+        assert body["response_format"] == {"type": "json_object"}
+        assert body["stream"] is False
+        assert "max_tokens" not in body
+        assert "thinking" not in body
+        assert "reasoning_effort" not in body
 
     log_text = (tmp_path / "rt" / "logs" / "runtime-events.jsonl").read_text(encoding="utf-8")
     assert secret not in log_text

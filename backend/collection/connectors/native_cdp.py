@@ -9,6 +9,7 @@ from pathlib import Path
 import queue
 import random
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -111,23 +112,150 @@ def _endpoint(raw: str) -> str:
     return raw.rstrip('/')
 
 
+NODE_ENV_ERROR_CODES = frozenset({
+    'NODE_ENVIRONMENT_INVALID',
+    'NODE_VERSION_UNSUPPORTED',
+    'NODE_HASH_MISMATCH',
+    'NODE_MANIFEST_INVALID',
+})
+MIN_SYSTEM_NODE_MAJOR = 22
+_SYSTEM_NODE_PROBE_CACHE: dict[tuple[str, int, int], bool] = {}
+
+
+def _clean_node_probe_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(('NODE_', 'NPM_', 'UV_'))}
+
+
+def _system_node_candidates(project_root: Path = PROJECT_ROOT) -> list[Path]:
+    """Return deduplicated candidate paths for a system-installed Node.js binary outside work/environment."""
+    seen: set[str] = set()
+    candidates: list[Path] = []
+    managed_env_root: Path | None = None
+    try:
+        managed_env_root = (project_root / 'work' / 'environment').resolve()
+    except OSError:
+        managed_env_root = None
+
+    def _add(raw: str | Path | None) -> None:
+        if not raw:
+            return
+        text = str(raw).strip()
+        if not text:
+            return
+        path = Path(text)
+        try:
+            if not path.is_file():
+                return
+            resolved = path.resolve()
+        except OSError:
+            return
+        if managed_env_root is not None and resolved.is_relative_to(managed_env_root):
+            return
+        key = str(resolved).lower() if os.name == 'nt' else str(resolved)
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(resolved)
+
+    which_node = shutil.which('node')
+    if which_node:
+        _add(which_node)
+
+    if os.name == 'nt':
+        for env_key in ('ProgramFiles', 'PROGRAMFILES', 'ProgramFiles(x86)', 'PROGRAMFILES(X86)'):
+            base = os.environ.get(env_key, '').strip()
+            if base:
+                _add(Path(base) / 'nodejs' / 'node.exe')
+        local_app = os.environ.get('LOCALAPPDATA', '').strip()
+        if local_app:
+            _add(Path(local_app) / 'Programs' / 'nodejs' / 'node.exe')
+        nvm_symlink = os.environ.get('NVM_SYMLINK', '').strip()
+        if nvm_symlink:
+            _add(Path(nvm_symlink) / 'node.exe')
+        _add(Path(r'C:\Program Files\nodejs\node.exe'))
+        _add(Path(r'C:\Program Files (x86)\nodejs\node.exe'))
+
+    return candidates
+
+
+def _verify_system_node_binary(binary: Path) -> bool:
+    """Verify that a system Node.js binary is >= v22 and provides native global WebSocket."""
+    try:
+        resolved = binary.resolve()
+        stat = resolved.stat()
+    except OSError:
+        return False
+    cache_key = (str(resolved).lower() if os.name == 'nt' else str(resolved), stat.st_mtime_ns, stat.st_size)
+    cached = _SYSTEM_NODE_PROBE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    ok = False
+    try:
+        proc = subprocess.run(
+            [
+                str(resolved),
+                '-e',
+                "process.stdout.write(JSON.stringify({v:process.versions.node,ws:typeof globalThis.WebSocket==='function'}))",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=_clean_node_probe_env(),
+            timeout=5.0,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            info = json.loads(proc.stdout.decode('utf-8', errors='strict'))
+            if isinstance(info, dict) and info.get('ws') is True and isinstance(info.get('v'), str):
+                match = re.match(r'^(\d+)\.', info['v'].strip())
+                if match and int(match.group(1)) >= MIN_SYSTEM_NODE_MAJOR:
+                    ok = True
+    except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
+        ok = False
+    _SYSTEM_NODE_PROBE_CACHE[cache_key] = ok
+    return ok
+
+
+def _discover_system_node(project_root: Path = PROJECT_ROOT) -> Path:
+    """Locate a compatible system Node.js (>= 22 with native WebSocket) when managed Node is absent."""
+    candidates = _system_node_candidates(project_root)
+    if not candidates:
+        raise ValueError('NODE_ENVIRONMENT_INVALID')
+    for candidate in candidates:
+        if _verify_system_node_binary(candidate):
+            return candidate
+    raise ValueError('NODE_VERSION_UNSUPPORTED')
+
+
 def verified_node(project_root: Path = PROJECT_ROOT, manifest_path: Path | None = None) -> Path:
-    """Fail closed on a missing, redirected or changed project Node binary."""
+    """Prefer verified managed project Node; fail closed on tampering; fall back to system Node 22+ only when managed binary is absent."""
     manifest = guarded_project_path(project_root, manifest_path or 'config/environment-manifest.json')
+    if not manifest.is_file():
+        return _discover_system_node(project_root)
     try:
         entry = json.loads(manifest.read_text(encoding='utf-8'))['node']
-        if entry['version'] != '24.21.0' or not isinstance(entry['path'], str):
-            raise ValueError('NODE_MANIFEST_INVALID')
-        binary = guarded_project_path(project_root, entry['path'])
-        if not re.fullmatch(r'[a-f0-9]{64}', entry['executable_sha256']):
-            raise ValueError('NODE_MANIFEST_INVALID')
-        with binary.open('rb') as stream:
-            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        if digest != entry['executable_sha256']:
-            raise ValueError('NODE_HASH_MISMATCH')
-        return binary
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError('NODE_ENVIRONMENT_INVALID') from exc
+    if (
+        not isinstance(entry, dict)
+        or entry.get('version') != '24.21.0'
+        or not isinstance(entry.get('path'), str)
+        or not isinstance(entry.get('executable_sha256'), str)
+        or not re.fullmatch(r'[a-f0-9]{64}', entry['executable_sha256'])
+    ):
+        raise ValueError('NODE_MANIFEST_INVALID')
+    binary = guarded_project_path(project_root, entry['path'])
+    if not binary.exists():
+        return _discover_system_node(project_root)
+    try:
+        with binary.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    except OSError as exc:
+        raise ValueError('NODE_ENVIRONMENT_INVALID') from exc
+    if digest != entry['executable_sha256']:
+        raise ValueError('NODE_HASH_MISMATCH')
+    return binary
 
 
 def close_preserved_target(cdp_url: str, target_id: str, *, _test_origin: str | None = None) -> bool:

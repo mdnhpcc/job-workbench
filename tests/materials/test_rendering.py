@@ -65,3 +65,65 @@ def test_artifact_path_escape_and_reparse_rejected(tmp_path):
     except OSError:pytest.skip("local Windows symlink creation unavailable")
     linked=copy.deepcopy(artifact);linked["pages"][0]["path"]=str(link)
     with pytest.raises(UnsafeRuntimePath):active.verify_artifact(linked,"request-safe","resume-safe")
+
+
+def fallback_renderer(tmp_path: Path) -> ResumeRenderer:
+    absent = tmp_path / "absent-env"
+    return ResumeRenderer(
+        materials_root=tmp_path / "materials-fallback",
+        template_path=ROOT / "templates/resume_v1.html",
+        browser=absent / "chrome.exe",
+        pdfinfo=absent / "pdfinfo.exe",
+        pdftoppm=absent / "pdftoppm.exe",
+        regular_font=absent / "NotoSansCJKsc-Regular.otf",
+        bold_font=absent / "NotoSansCJKsc-Bold.otf",
+    )
+
+
+def test_fallback_zero_environment_binaries_renders_1_and_2_page_a4_and_rejects_3_pages(tmp_path):
+    active = fallback_renderer(tmp_path)
+    layout = {"font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 14}
+
+    one = active.render("fb-one", "resume-one", content(4), layout)
+    assert one["pdf"]["page_count"] == 1 and len(one["pages"]) == 1 and one["pages"][0]["bytes"] > 0
+    active.verify_artifact(one, "fb-one", "resume-one")
+    with Path(one["pdf"]["path"]).open("ab") as stream:
+        stream.write(b"tamper")
+    with pytest.raises(MaterialRenderError, match="ARTIFACT_INTEGRITY_FAILED"):
+        active.verify_artifact(one, "fb-one", "resume-one")
+
+    two = active.render("fb-two", "resume-two", content(75), layout)
+    assert two["pdf"]["page_count"] == 2 and len(two["pages"]) == 2
+    active.verify_artifact(two, "fb-two", "resume-two")
+
+    with pytest.raises(MaterialRenderError, match="PAGE_LIMIT_EXCEEDED"):
+        active.render("fb-three", "resume-three", content(140), layout)
+
+
+def test_fallback_zero_environment_binaries_renders_visual_master_v2_and_blocks_external_resources(tmp_path):
+    active = fallback_renderer(tmp_path)
+    layout = {"font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 14}
+    v2_content = {
+        **content(4),
+        "visual_template": "visual-master-v2",
+        "basic_info": [
+            {"id": "b1", "label": "姓名", "text": "虚构候选人"},
+            {"id": "b2", "label": "邮箱", "text": "demo@example.invalid"},
+        ],
+    }
+    artifact = active.render("fb-v2", "resume-v2", v2_content, layout)
+    assert artifact["pdf"]["page_count"] == 1 and len(artifact["pages"]) == 1
+    assert artifact["pages"][0]["bytes"] > 0
+    active.verify_artifact(artifact, "fb-v2", "resume-v2")
+
+    evil_template = tmp_path / "evil-fallback.html"
+    evil_template.write_text(
+        (ROOT / "templates/resume_v1.html")
+        .read_text(encoding="utf-8")
+        .replace("</style>", '@import url("https://example.invalid/x.css");</style>'),
+        encoding="utf-8",
+    )
+    active.template = evil_template
+    with pytest.raises(MaterialRenderError, match="TEMPLATE_RESOURCE_BLOCKED"):
+        active.render("fb-evil", "resume-evil", content(1), layout)
+    assert not (tmp_path / "materials-fallback/fb-evil").exists()

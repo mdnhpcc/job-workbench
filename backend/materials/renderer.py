@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import html
+import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -13,10 +15,183 @@ from playwright.async_api import Route, async_playwright
 
 from backend.profiles.schemas import DEFAULT_SECTION_ORDER
 from backend.runtime_paths import guarded_child
+from backend.settings.connectivity import detect_chrome_executable
 
 
 class MaterialRenderError(RuntimeError):
     pass
+
+
+_SYSTEM_FALLBACK_FONT_CSS = (
+    "html,body{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif!important}"
+)
+_PDF_RENDER_DPI = 144
+
+
+def detect_edge_executable() -> Path | None:
+    """Detect an installed Microsoft Edge executable from standard Windows paths or PATH."""
+    seen: set[str] = set()
+    candidates: list[Path] = []
+
+    def _add(raw: str | Path | None) -> None:
+        if not raw:
+            return
+        text = str(raw).strip()
+        if not text:
+            return
+        key = text.lower() if os.name == "nt" else text
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(Path(text))
+
+    if os.name == "nt":
+        for env_key in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+            base = os.environ.get(env_key, "").strip()
+            if base:
+                _add(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+        _add(Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"))
+        _add(Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"))
+
+    for name in ("msedge", "msedge.exe", "microsoft-edge"):
+        found = shutil.which(name)
+        if found:
+            _add(found)
+
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def detect_render_browser(configured: Path | None = None) -> Path | None:
+    """Return managed browser when present, otherwise fall back to system Chrome or Edge."""
+    if configured is not None:
+        try:
+            if configured.is_file():
+                return configured
+        except OSError:
+            pass
+    chrome = detect_chrome_executable()
+    if chrome is not None:
+        return chrome
+    return detect_edge_executable()
+
+
+def resolve_render_browser(configured: Path | None = None) -> Path:
+    browser = detect_render_browser(configured)
+    if browser is None:
+        raise MaterialRenderError("RENDER_BROWSER_UNAVAILABLE")
+    return browser
+
+
+def _read_pdf_pages_and_size(pdf_path: Path, pdfinfo_path: Path | None = None) -> tuple[int, float, float]:
+    """Read total PDF page count and page-1 dimensions in points (pdfinfo first, pdfminer.six fallback)."""
+    if pdfinfo_path is not None and pdfinfo_path.is_file():
+        try:
+            info = subprocess.run(
+                [str(pdfinfo_path), str(pdf_path)],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            ).stdout
+        except subprocess.SubprocessError as exc:
+            raise MaterialRenderError("PDF_INSPECTION_FAILED") from exc
+        pages_match = re.search(r"^Pages:\s+(\d+)$", info, re.M)
+        size_match = re.search(r"^Page size:\s+([\d.]+) x ([\d.]+) pts", info, re.M)
+        if not pages_match or not size_match:
+            raise MaterialRenderError("PDF_INSPECTION_FAILED")
+        pages = int(pages_match.group(1))
+        width, height = map(float, size_match.groups())
+        if pages < 1 or width <= 0 or height <= 0:
+            raise MaterialRenderError("PDF_INSPECTION_FAILED")
+        return pages, width, height
+
+    from pdfminer.pdfdocument import PDFDocument
+    from pdfminer.pdfpage import PDFPage
+    from pdfminer.pdfparser import PDFParser
+
+    try:
+        with pdf_path.open("rb") as stream:
+            parser = PDFParser(stream)
+            document = PDFDocument(parser)
+            pages = 0
+            first_width = 0.0
+            first_height = 0.0
+            for page in PDFPage.create_pages(document):
+                pages += 1
+                if pages == 1:
+                    box = getattr(page, "mediabox", None)
+                    if not box or len(box) != 4:
+                        raise MaterialRenderError("PDF_INSPECTION_FAILED")
+                    width = abs(float(box[2]) - float(box[0]))
+                    height = abs(float(box[3]) - float(box[1]))
+                    rotate = int(getattr(page, "rotate", 0) or 0) % 180
+                    if rotate == 90:
+                        width, height = height, width
+                    first_width, first_height = width, height
+    except MaterialRenderError:
+        raise
+    except Exception as exc:
+        raise MaterialRenderError("PDF_INSPECTION_FAILED") from exc
+    if pages < 1 or first_width <= 0 or first_height <= 0:
+        raise MaterialRenderError("PDF_INSPECTION_FAILED")
+    return pages, first_width, first_height
+
+
+def _render_pdf_to_pngs(
+    pdf_path: Path,
+    target: Path,
+    pages: int,
+    pdftoppm_path: Path | None = None,
+) -> None:
+    """Rasterize each PDF page to target/page-{index}.png at 144 DPI (pdftoppm first, pypdfium2 fallback)."""
+    if pdftoppm_path is not None and pdftoppm_path.is_file():
+        prefix = target / "page"
+        try:
+            subprocess.run(
+                [str(pdftoppm_path), "-png", "-r", str(_PDF_RENDER_DPI), str(pdf_path), str(prefix)],
+                check=True,
+                capture_output=True,
+            )
+        except subprocess.SubprocessError as exc:
+            raise MaterialRenderError("PNG_RENDER_FAILED") from exc
+        return
+
+    import pypdfium2 as pdfium
+
+    doc = None
+    try:
+        doc = pdfium.PdfDocument(str(pdf_path))
+        if len(doc) != pages:
+            raise MaterialRenderError("PNG_PAGE_COUNT_MISMATCH")
+        scale = _PDF_RENDER_DPI / 72.0
+        for index in range(pages):
+            page = doc[index]
+            try:
+                bitmap = page.render(scale=scale)
+                try:
+                    pil_image = bitmap.to_pil()
+                    try:
+                        pil_image.save(target / f"page-{index + 1}.png", format="PNG")
+                    finally:
+                        pil_image.close()
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+    except MaterialRenderError:
+        raise
+    except Exception as exc:
+        raise MaterialRenderError("PNG_RENDER_FAILED") from exc
+    finally:
+        if doc is not None:
+            doc.close()
 
 
 async def _render_allowed_html(
@@ -26,19 +201,23 @@ async def _render_allowed_html(
     regular: Path,
     bold: Path,
 ) -> None:
-    allowed = {
-        html_path.resolve(strict=True).as_uri(),
-        regular.resolve(strict=True).as_uri(),
-        bold.resolve(strict=True).as_uri(),
-    }
-    font_css = (
-        f"@font-face{{font-family:'Noto CJK';src:url('{regular.resolve().as_uri()}');font-weight:400}}\n"
-        f"    @font-face{{font-family:'Noto CJK';src:url('{bold.resolve().as_uri()}');font-weight:700}}\n"
-        "    html,body{font-family:'Noto CJK',sans-serif!important}"
-    )
+    browser_executable = resolve_render_browser(browser)
+    allowed = {html_path.resolve(strict=True).as_uri()}
+    if regular.is_file() and bold.is_file():
+        regular_uri = regular.resolve(strict=True).as_uri()
+        bold_uri = bold.resolve(strict=True).as_uri()
+        allowed.add(regular_uri)
+        allowed.add(bold_uri)
+        font_css = (
+            f"@font-face{{font-family:'Noto CJK';src:url('{regular_uri}');font-weight:400}}\n"
+            f"    @font-face{{font-family:'Noto CJK';src:url('{bold_uri}');font-weight:700}}\n"
+            "    html,body{font-family:'Noto CJK',sans-serif!important}"
+        )
+    else:
+        font_css = _SYSTEM_FALLBACK_FONT_CSS
     blocked: list[str] = []
     async with async_playwright() as playwright:
-        launched = await playwright.chromium.launch(executable_path=str(browser), headless=True)
+        launched = await playwright.chromium.launch(executable_path=str(browser_executable), headless=True)
         try:
             context = await launched.new_context(service_workers="block")
             page = await context.new_page()
@@ -334,20 +513,7 @@ class ResumeRenderer:
         source_mode: bool,
         content: dict[str, Any],
     ) -> tuple[int, float, float, float | None]:
-        info = subprocess.run(
-            [str(self.pdfinfo), str(pdf_path)],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        ).stdout
-        pages_match = re.search(r"^Pages:\s+(\d+)$", info, re.M)
-        size_match = re.search(r"^Page size:\s+([\d.]+) x ([\d.]+) pts", info, re.M)
-        if not pages_match or not size_match:
-            raise MaterialRenderError("PDF_INSPECTION_FAILED")
-        pages = int(pages_match.group(1))
-        width, height = map(float, size_match.groups())
+        pages, width, height = _read_pdf_pages_and_size(pdf_path, self.pdfinfo)
         if abs(width - 595.28) > 2 or abs(height - 841.89) > 2:
             raise MaterialRenderError("PDF_NOT_A4")
         if pages > 2 and not source_mode and content.get("template_flow") != "general-v1":
@@ -356,10 +522,11 @@ class ResumeRenderer:
 
     def measure_pdf(self, request_id: str, content: dict[str, Any], layout: dict[str, Any]) -> tuple[int, float | None]:
         """Measure A4 page count and tail fill ratio cleanly without generating PNG artifacts."""
+        output, source_mode = self._compile_html(content, layout)
+        resolve_render_browser(self.browser)
         self.root.mkdir(parents=True, exist_ok=True)
         request_root = guarded_child(self.root, request_id)
         request_root.mkdir(exist_ok=True)
-        output, source_mode = self._compile_html(content, layout)
         with tempfile.TemporaryDirectory(dir=str(request_root), prefix="_probe_") as tmpdir:
             probe_dir = Path(tmpdir)
             html_path = probe_dir / "resume.html"
@@ -372,6 +539,7 @@ class ResumeRenderer:
 
     def render(self, request_id: str, resume_id: str, content: dict[str, Any], layout: dict[str, Any]) -> dict[str, Any]:
         output, source_mode = self._compile_html(content, layout)
+        resolve_render_browser(self.browser)
         self.root.mkdir(parents=True, exist_ok=True)
         request_root = guarded_child(self.root, request_id)
         request_root.mkdir(exist_ok=True)
@@ -383,8 +551,7 @@ class ResumeRenderer:
             stream.write(output)
         asyncio.run(_render_allowed_html(html_path, pdf_path, self.browser, self.regular, self.bold))
         pages, width, height, fill_ratio = self._inspect_pdf(pdf_path, source_mode, content)
-        prefix = target / "page"
-        subprocess.run([str(self.pdftoppm), "-png", "-r", "144", str(pdf_path), str(prefix)], check=True, capture_output=True)
+        _render_pdf_to_pngs(pdf_path, target, pages, self.pdftoppm)
         images = []
         for index in range(1, pages + 1):
             path = target / f"page-{index}.png"
@@ -443,24 +610,15 @@ class ResumeRenderer:
             or _sha(pdf_path) != pdf_record.get("sha256")
         ):
             raise MaterialRenderError("ARTIFACT_INTEGRITY_FAILED")
-        info = subprocess.run(
-            [str(self.pdfinfo), str(pdf_path)],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        ).stdout
-        page_match = re.search(r"^Pages:\s+(\d+)$", info, re.M)
-        size_match = re.search(r"^Page size:\s+([\d.]+) x ([\d.]+) pts", info, re.M)
+        try:
+            page_count, width, height = _read_pdf_pages_and_size(pdf_path, self.pdfinfo)
+        except MaterialRenderError as exc:
+            raise MaterialRenderError("ARTIFACT_INTEGRITY_FAILED") from exc
         if (
-            not page_match
-            or not size_match
-            or int(page_match.group(1)) != int(pdf_record.get("page_count", 0))
-            or len(pages) != int(page_match.group(1))
+            page_count != int(pdf_record.get("page_count", 0))
+            or len(pages) != page_count
         ):
             raise MaterialRenderError("ARTIFACT_INTEGRITY_FAILED")
-        width, height = map(float, size_match.groups())
         if abs(width - 595.28) > 2 or abs(height - 841.89) > 2:
             raise MaterialRenderError("ARTIFACT_INTEGRITY_FAILED")
         if not isinstance(pages, list) or not pages:

@@ -61,6 +61,9 @@ def test_launcher_bat_and_ps51_syntax_and_check_only() -> None:
     assert "pause" in bat_text.lower()
 
     ps51 = _powershell51()
+    assert (ROOT / "scripts/launch_workbench.ps1").read_bytes().startswith(b"\xef\xbb\xbf"), (
+        "scripts/launch_workbench.ps1 must keep UTF-8 BOM for Windows PowerShell 5.1"
+    )
     for rel in ("scripts/launch_workbench.ps1", "scripts/build_release_zip.ps1"):
         script_path = ROOT / rel
         assert script_path.is_file()
@@ -126,6 +129,307 @@ def test_launcher_bat_and_ps51_syntax_and_check_only() -> None:
     assert disabled_payload["status"] == "ok"
     assert disabled_payload["adapter_mode"] == "disabled"
 
+    pwsh_exe = shutil.which("pwsh") or shutil.which("pwsh.exe")
+    if pwsh_exe:
+        parse_pwsh = (
+            "$tokens=$null;$errs=$null;"
+            f"[void][System.Management.Automation.Language.Parser]::ParseFile('{str(ROOT / 'scripts/launch_workbench.ps1')}',[ref]$tokens,[ref]$errs);"
+            "if($errs.Count -gt 0){$errs | ForEach-Object{[Console]::Error.WriteLine($_.Message)}; exit 1}"
+        )
+        pwsh_res = subprocess.run([pwsh_exe, "-NoProfile", "-Command", parse_pwsh], capture_output=True, text=True, timeout=20, check=False)
+        assert pwsh_res.returncode == 0, f"pwsh 7 parse error: {pwsh_res.stderr}\n{pwsh_res.stdout}"
+
+
+def test_launcher_rejects_unsupported_python_versions_and_missing_env_without_side_effects(tmp_path: Path) -> None:
+    ps51 = _powershell51()
+    fake_project = tmp_path / "clean-proj"
+    (fake_project / "scripts").mkdir(parents=True)
+    (fake_project / "frontend" / "dist").mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts/launch_workbench.ps1", fake_project / "scripts/launch_workbench.ps1")
+    shutil.copy2(ROOT / "pyproject.toml", fake_project / "pyproject.toml")
+    (fake_project / "frontend" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    system32 = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
+    base_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper()
+        not in {
+            "PYTHONPATH",
+            "JOB_WORKBENCH_ADAPTER_MODE",
+            "JOB_WORKBENCH_TASK_ROOT",
+            "JOB_WORKBENCH_RUNTIME_ROOT",
+            "PLAYWRIGHT_BROWSERS_PATH",
+        }
+    }
+
+    def run_check(fake_bin: Path) -> subprocess.CompletedProcess[str]:
+        env = dict(base_env)
+        env["PATH"] = f"{fake_bin}{os.pathsep}{system32}"
+        return subprocess.run(
+            [
+                ps51,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(fake_project / "scripts/launch_workbench.ps1"),
+                "-CheckOnly",
+            ],
+            cwd=fake_project,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            check=False,
+        )
+
+    # 1. Missing both uv and system python -> ENV_NOT_READY with guidance
+    empty_bin = tmp_path / "empty-bin"
+    empty_bin.mkdir()
+    missing_res = run_check(empty_bin)
+    assert missing_res.returncode != 0
+    assert "ENV_NOT_READY" in missing_res.stderr
+    assert "3.11" in missing_res.stderr
+    assert "winget" in missing_res.stderr
+    assert not (fake_project / ".venv").exists()
+
+    # 2. Unsupported system Python (<3.11 and >=3.15) -> PYTHON_VERSION_UNSUPPORTED, no .venv created
+    for bad_ver in ("3.10.14", "3.15.0"):
+        bad_bin = tmp_path / f"bin-{bad_ver}"
+        bad_bin.mkdir()
+        (bad_bin / "python.cmd").write_text(f"@echo off\r\necho {bad_ver}\r\nexit /b 0\r\n", encoding="ascii")
+        bad_res = run_check(bad_bin)
+        assert bad_res.returncode != 0, f"expected failure for Python {bad_ver}"
+        assert "PYTHON_VERSION_UNSUPPORTED" in bad_res.stderr
+        assert bad_ver in bad_res.stderr
+        assert not (fake_project / ".venv").exists()
+
+    # 3. Supported system Python (3.12.8) missing runtime deps -> CheckOnly reports needs_bootstrap=true without side effects
+    #    and enforces PYTHONNOUSERSITE=1 during the dependency probe itself.
+    ok_bin = tmp_path / "bin-3.12.8"
+    ok_bin.mkdir()
+    (ok_bin / "python.cmd").write_text(
+        "@echo off\r\n"
+        "if not \"%PYTHONNOUSERSITE%\"==\"1\" (echo MISSING_NOUSERSITE 1>&2 & exit /b 9)\r\n"
+        "echo %* | findstr /C:\"sys.version_info\" >nul\r\n"
+        "if %errorlevel%==0 (echo 3.12.8 & exit /b 0)\r\n"
+        "exit /b 1\r\n",
+        encoding="ascii",
+    )
+    ok_res = run_check(ok_bin)
+    assert ok_res.returncode == 0, f"stderr={ok_res.stderr}\nstdout={ok_res.stdout}"
+    line = next((ln for ln in ok_res.stdout.splitlines() if "launch-check-ok " in ln), None)
+    assert line is not None
+    payload = json.loads(line.split("launch-check-ok ", 1)[1])
+    assert payload["python_kind"] == "system-python"
+    assert payload["python_version"] == "3.12.8"
+    assert payload["needs_bootstrap"] is True
+    assert payload["adapter_mode"] == "production"
+    assert not (fake_project / ".venv").exists()
+
+
+def test_launcher_pypi_mirror_fallback_and_cleanup_for_uv_and_system_python(tmp_path: Path) -> None:
+    ps51 = _powershell51()
+    system32 = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
+    mirror_url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+
+    base_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper()
+        not in {
+            "PYTHONPATH",
+            "JOB_WORKBENCH_ADAPTER_MODE",
+            "JOB_WORKBENCH_TASK_ROOT",
+            "JOB_WORKBENCH_RUNTIME_ROOT",
+            "PLAYWRIGHT_BROWSERS_PATH",
+        }
+    }
+
+    def make_fake_project(name: str, *, include_lock: bool = True) -> Path:
+        proj = tmp_path / name
+        (proj / "scripts").mkdir(parents=True)
+        (proj / "frontend" / "dist").mkdir(parents=True)
+        (proj / "backend").mkdir(parents=True)
+        shutil.copy2(ROOT / "scripts/launch_workbench.ps1", proj / "scripts/launch_workbench.ps1")
+        shutil.copy2(ROOT / "pyproject.toml", proj / "pyproject.toml")
+        if include_lock:
+            shutil.copy2(ROOT / "uv.lock", proj / "uv.lock")
+        (proj / "frontend" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+        (proj / "backend" / "__init__.py").write_text("", encoding="utf-8")
+        (proj / "backend" / "server.py").write_text("print('STUB_SERVER_OK')\n", encoding="utf-8")
+        return proj
+
+    def run_launcher(proj: Path, fake_bin: Path, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        env = dict(base_env)
+        env["PATH"] = f"{fake_bin}{os.pathsep}{system32}"
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [
+                ps51,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(proj / "scripts/launch_workbench.ps1"),
+                "-NoBrowser",
+            ],
+            cwd=proj,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+
+    # 1. uv path: first sync (official PyPI) fails -> auto-retries with Tsinghua mirror -> succeeds.
+    uv_proj = make_fake_project("uv-mirror-ok")
+    uv_bin = tmp_path / "uv-bin-ok"
+    uv_bin.mkdir()
+    uv_log = tmp_path / "uv-ok.log"
+    (uv_bin / "uv.cmd").write_text(
+        "@echo off\r\n"
+        f"echo %*>>\"{uv_log}\"\r\n"
+        "if \"%1\"==\"run\" (echo UV_STUB_SERVER_OK & exit /b 0)\r\n"
+        f"echo %* | findstr /C:\"--default-index {mirror_url}\" >nul\r\n"
+        "if %errorlevel%==0 exit /b 0\r\n"
+        "echo simulated official pypi failure 1>&2\r\n"
+        "exit /b 1\r\n",
+        encoding="ascii",
+    )
+    uv_ok = run_launcher(uv_proj, uv_bin)
+    assert uv_ok.returncode == 0, f"stderr={uv_ok.stderr}\nstdout={uv_ok.stdout}"
+    assert "官方 PyPI 源同步失败，正在自动切换清华镜像源重试" in uv_ok.stdout
+    assert "UV_STUB_SERVER_OK" in uv_ok.stdout
+    uv_calls = [ln.strip() for ln in uv_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(uv_calls) == 3, f"unexpected uv calls: {uv_calls}"
+    assert uv_calls[0].startswith("sync --frozen --no-dev") and "--default-index" not in uv_calls[0]
+    assert f"--default-index {mirror_url}" in uv_calls[1]
+    assert uv_calls[2].startswith("run --no-dev python -m backend.server")
+
+    # 2. uv path: both official and mirror fail -> cleans partial .venv and exits 2 (ENV_BOOTSTRAP_FAILED).
+    uv_fail_proj = make_fake_project("uv-mirror-fail")
+    uv_fail_bin = tmp_path / "uv-bin-fail"
+    uv_fail_bin.mkdir()
+    uv_fail_log = tmp_path / "uv-fail.log"
+    (uv_fail_bin / "uv.cmd").write_text(
+        "@echo off\r\n"
+        f"echo %*>>\"{uv_fail_log}\"\r\n"
+        "if not exist \".venv\" mkdir \".venv\"\r\n"
+        "echo partial>\".venv\\partial.txt\"\r\n"
+        "exit /b 1\r\n",
+        encoding="ascii",
+    )
+    uv_fail = run_launcher(uv_fail_proj, uv_fail_bin)
+    assert uv_fail.returncode == 2, f"stderr={uv_fail.stderr}\nstdout={uv_fail.stdout}"
+    assert "ENV_BOOTSTRAP_FAILED" in uv_fail.stderr
+    assert f"--default-index {mirror_url}" in uv_fail.stderr
+    assert not (uv_fail_proj / ".venv").exists()
+    uv_fail_calls = [ln.strip() for ln in uv_fail_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(uv_fail_calls) == 2
+
+    # 3. system-python path: pip install fails on official PyPI -> retries with Tsinghua mirror -> succeeds.
+    base_py = Path(getattr(sys, "_base_executable", "") or "")
+    if not base_py.is_file():
+        base_py = Path(sys.base_prefix) / "python.exe"
+    if not base_py.is_file():
+        base_py = Path(sys.executable)
+
+    fake_py_helper = tmp_path / "fake_sys_python.py"
+    fake_py_helper.write_text(
+        "import os, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "if len(args) >= 2 and args[0] == '-c':\n"
+        "    if 'sys.version_info' in args[1]:\n"
+        "        print('3.12.8')\n"
+        "        raise SystemExit(0)\n"
+        "    raise SystemExit(1)\n"
+        "if len(args) >= 3 and args[0] == '-m' and args[1] == 'venv':\n"
+        "    target = Path(args[2])\n"
+        "    subprocess.run([os.environ['TEST_BASE_PYTHON'], '-m', 'venv', '--without-pip', str(target)], check=True)\n"
+        "    sp = target / 'Lib' / 'site-packages'\n"
+        "    pip_dir = sp / 'pip'\n"
+        "    pip_dir.mkdir(parents=True, exist_ok=True)\n"
+        "    (pip_dir / '__init__.py').write_text('', encoding='utf-8')\n"
+        "    (pip_dir / '__main__.py').write_text(\n"
+        "        'import json, os, sys\\n'\n"
+        "        'from pathlib import Path\\n'\n"
+        "        'log_path = Path(os.environ[\"TEST_PIP_LOG\"])\\n'\n"
+        "        'with log_path.open(\"a\", encoding=\"utf-8\") as f:\\n'\n"
+        "        '    f.write(json.dumps(sys.argv[1:]) + \"\\\\n\")\\n'\n"
+        "        'mirror = \"https://pypi.tuna.tsinghua.edu.cn/simple\"\\n'\n"
+        "        'has_mirror = \"-i\" in sys.argv and mirror in sys.argv\\n'\n"
+        "        'if not has_mirror or os.environ.get(\"TEST_PIP_FAIL_MIRROR\") == \"1\":\\n'\n"
+        "        '    sys.stderr.write(\"simulated pip failure\\\\n\")\\n'\n"
+        "        '    raise SystemExit(1)\\n'\n"
+        "        'sp = Path(__file__).resolve().parents[1]\\n'\n"
+        "        'for mod in (\"fastapi\", \"uvicorn\", \"pydantic\", \"playwright\", \"pdfminer\", \"pypdfium2\", \"PIL\"):\\n'\n"
+        "        '    (sp / f\"{mod}.py\").write_text(\"\", encoding=\"utf-8\")\\n'\n"
+        "        'raise SystemExit(0)\\n',\n"
+        "        encoding='utf-8',\n"
+        "    )\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+
+    py_bin = tmp_path / "sys-py-bin"
+    py_bin.mkdir()
+    (py_bin / "python.cmd").write_text(
+        "@echo off\r\n"
+        f"\"{base_py}\" \"{fake_py_helper}\" %*\r\n",
+        encoding="ascii",
+    )
+
+    sys_ok_proj = make_fake_project("sys-py-mirror-ok", include_lock=False)
+    pip_ok_log = tmp_path / "pip-ok.log"
+    sys_ok = run_launcher(
+        sys_ok_proj,
+        py_bin,
+        extra_env={
+            "TEST_BASE_PYTHON": str(base_py),
+            "TEST_PIP_LOG": str(pip_ok_log),
+            "TEST_PIP_FAIL_MIRROR": "0",
+        },
+    )
+    assert sys_ok.returncode == 0, f"stderr={sys_ok.stderr}\nstdout={sys_ok.stdout}"
+    assert "官方 PyPI 源下载失败，正在自动切换清华镜像源重试" in sys_ok.stdout
+    assert "STUB_SERVER_OK" in sys_ok.stdout
+    assert (sys_ok_proj / ".venv" / "Scripts" / "python.exe").is_file()
+    pip_ok_calls = [json.loads(ln) for ln in pip_ok_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(pip_ok_calls) == 2
+    assert "-i" not in pip_ok_calls[0]
+    assert "-i" in pip_ok_calls[1] and mirror_url in pip_ok_calls[1]
+
+    # 4. system-python path: both official and mirror fail -> cleans up .venv and exits 2 (ENV_BOOTSTRAP_FAILED).
+    sys_fail_proj = make_fake_project("sys-py-mirror-fail", include_lock=False)
+    pip_fail_log = tmp_path / "pip-fail.log"
+    sys_fail = run_launcher(
+        sys_fail_proj,
+        py_bin,
+        extra_env={
+            "TEST_BASE_PYTHON": str(base_py),
+            "TEST_PIP_LOG": str(pip_fail_log),
+            "TEST_PIP_FAIL_MIRROR": "1",
+        },
+    )
+    assert sys_fail.returncode == 2, f"stderr={sys_fail.stderr}\nstdout={sys_fail.stdout}"
+    assert "ENV_BOOTSTRAP_FAILED" in sys_fail.stderr
+    assert "python -m venv .venv" in sys_fail.stderr
+    assert mirror_url in sys_fail.stderr
+    assert not (sys_fail_proj / ".venv").exists()
+    pip_fail_calls = [json.loads(ln) for ln in pip_fail_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(pip_fail_calls) == 2
+    assert "-i" not in pip_fail_calls[0]
+    assert "-i" in pip_fail_calls[1] and mirror_url in pip_fail_calls[1]
+
 
 def test_release_zip_hygiene_and_clean_extract_single_port_launch(tmp_path: Path) -> None:
     ps51 = _powershell51()
@@ -182,6 +486,7 @@ def test_release_zip_hygiene_and_clean_extract_single_port_launch(tmp_path: Path
             "docs/archive/",
         )
         forbidden_exact = {
+            ".python-version",
             "AGENTS.md",
             "scripts/ag_harness.py",
             "scripts/sync_public_release.ps1",
@@ -212,6 +517,7 @@ def test_release_zip_hygiene_and_clean_extract_single_port_launch(tmp_path: Path
         zf.extractall(extract_dir)
 
     assert not (extract_dir / "work" / "environment").exists()
+    assert not (extract_dir / ".python-version").exists()
 
     clean_launch_env = os.environ.copy()
     for var_name in (

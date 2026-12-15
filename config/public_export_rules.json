@@ -30,7 +30,6 @@
       "uv.lock",
       ".gitignore",
       ".gitattributes",
-      ".python-version",
       "启动工作台.bat"
     ],
     "include_trees": [

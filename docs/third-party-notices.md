@@ -12,6 +12,7 @@
 | Uvicorn | 0.53.0 | BSD-3-Clause |
 | Playwright Python | 1.63.0 | Apache-2.0 |
 | pdfminer.six | 20260107 | MIT |
+| pypdfium2 | 5.15.2 | Apache-2.0 OR BSD-3-Clause（内含 PDFium BSD-3-Clause 二进制） |
 | Pillow | 13.0.0 | MIT-CMU |
 | pypdf | 7.3.0 | BSD-3-Clause（仅开发/测试依赖） |
 | pytest | 9.1.1 | MIT |

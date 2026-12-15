@@ -216,10 +216,10 @@ class DeepSeekJSONProvider:
                 "model": effective_model,
                 "messages": messages,
                 "response_format": {"type": "json_object"},
-                "max_tokens": MAX_TOKENS,
                 "stream": False,
             }
             if is_deepseek:
+                payload_body["max_tokens"] = MAX_TOKENS
                 payload_body["thinking"] = {"type": "enabled" if thinking_enabled else "disabled"}
                 if thinking_enabled:
                     payload_body["reasoning_effort"] = effort

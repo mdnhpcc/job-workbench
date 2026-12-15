@@ -125,7 +125,8 @@ def local_browser(tmp_path_factory):
         print(json.dumps({'stage':'own_chromium_cleanup','chrome_pid':process.pid,'exit_code':process.returncode}))
 
 
-def test_manifest_path_hash_missing_and_injection_boundaries(tmp_path):
+def test_manifest_path_hash_missing_and_injection_boundaries(tmp_path, monkeypatch):
+    from backend.collection.connectors import native_cdp
     assert verified_node().name == 'node.exe'
     config = tmp_path / 'config'
     config.mkdir()
@@ -145,11 +146,38 @@ def test_manifest_path_hash_missing_and_injection_boundaries(tmp_path):
         verified_node(tmp_path)
     entry['path'] = 'missing.exe'
     manifest.write_text(json.dumps({'node':entry}))
+    monkeypatch.setattr(native_cdp, '_system_node_candidates', lambda *_a, **_kw: [])
     with pytest.raises(ValueError, match='NODE_ENVIRONMENT_INVALID'):
         verified_node(tmp_path)
     for endpoint in ('http://example.test:9222', 'http://127.0.0.1', 'http://u@127.0.0.1:1', 'http://127.0.0.1:1/path'):
         with pytest.raises(ValueError, match='LOOPBACK_CDP_REQUIRED'):
             NativeChromeConnector(endpoint)
+
+
+def test_native_cdp_collection_works_via_system_node_fallback(local_browser, tmp_path, monkeypatch):
+    from backend.collection.connectors import native_cdp
+
+    cdp, origin = local_browser
+    before = targets(cdp)
+    real_node = verified_node()
+    clean_project = tmp_path / 'clean-zip-root'
+    (clean_project / 'config').mkdir(parents=True)
+    (clean_project / 'config' / 'environment-manifest.json').write_text(
+        (ROOT / 'config' / 'environment-manifest.json').read_text(encoding='utf-8'),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(native_cdp, '_system_node_candidates', lambda *_a, **_kw: [real_node])
+    fallback_binary = native_cdp.verified_node(clean_project)
+    assert fallback_binary == real_node
+
+    monkeypatch.setattr(native_cdp, 'verified_node', lambda *_a, **_kw: fallback_binary)
+    with NativeChromeConnector(cdp, _test_origin=origin, delay_multiplier=1) as connector:
+        cards = connector.list_batch(1, search())
+        assert len(cards) == 1
+        assert cards[0].stable_job_id == 'native-001'
+        detail = connector.detail('native-001')
+        assert detail.raw_text
+    assert_owned_cleanup(connector, cdp, before)
 
 
 def test_production_runner_native_list_detail_cleaning(local_browser, tmp_path, monkeypatch):

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import re
-import subprocess
 from pathlib import Path
 
 from playwright.async_api import Route, async_playwright
+
+from backend.materials.renderer import _read_pdf_pages_and_size, resolve_render_browser
 
 
 class RenderPageLimitError(RuntimeError):
@@ -26,14 +26,20 @@ async def render_local_html(
     html = html_path.resolve(strict=True)
     pdf = pdf_path.resolve(strict=False)
     pdf.parent.mkdir(parents=True, exist_ok=True)
-    font_css = f"""
+    resolved_browser = resolve_render_browser(browser_executable)
+    if regular_font.is_file() and bold_font.is_file():
+        font_css = f"""
     @font-face {{ font-family: 'Noto CJK'; src: url('{regular_font.resolve().as_uri()}'); font-weight: 400; }}
     @font-face {{ font-family: 'Noto CJK'; src: url('{bold_font.resolve().as_uri()}'); font-weight: 700; }}
     html, body {{ font-family: 'Noto CJK', sans-serif !important; }}
     """
+    else:
+        font_css = """
+    html, body { font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif !important; }
+    """
 
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(executable_path=str(browser_executable), headless=True)
+        browser = await playwright.chromium.launch(executable_path=str(resolved_browser), headless=True)
         try:
             context = await browser.new_context(service_workers="block")
             page = await context.new_page()
@@ -65,18 +71,8 @@ async def render_local_html(
 
 
 def pdf_page_count(pdf_path: Path, pdfinfo_executable: Path) -> int:
-    completed = subprocess.run(
-        [str(pdfinfo_executable), str(pdf_path)],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    match = re.search(r"^Pages:\s+(\d+)$", completed.stdout, flags=re.MULTILINE)
-    if not match:
-        raise RuntimeError("PDFINFO_PAGES_MISSING")
-    return int(match.group(1))
+    pages, _, _ = _read_pdf_pages_and_size(pdf_path, pdfinfo_executable)
+    return pages
 
 
 async def render_fixture_with_limit(

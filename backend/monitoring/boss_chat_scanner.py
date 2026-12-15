@@ -13,7 +13,9 @@ from backend.db import connect
 from backend.sending.boss_connector import SAFETY, validate_loopback_cdp
 from backend.sending.connector import BeforeActionFailure
 from backend.sending.native_boss_cdp import (
+    NODE_ENV_ERROR_CODES,
     BossCdpDisconnectedError,
+    BossCdpError,
     BossCdpTimeoutError,
     BossCdpUnreachableError,
     NativeBossCdpClient,
@@ -31,7 +33,70 @@ _SAFETY_MESSAGES = {
     "account_abnormal": "检测到 BOSS 直聘账号异常或受限提示，已自动暂停后台监测，请人工核查账号状态。",
 }
 
-_BODY_TEXT_JS = "() => (document.body ? String(document.body.innerText || '') : '')"
+_NODE_ENV_MESSAGES = {
+    "NODE_ENVIRONMENT_INVALID": "未检测到可用的 Node.js 22+ 运行环境，请安装 Node.js 22 或更高版本后重试。",
+    "NODE_VERSION_UNSUPPORTED": "当前本机 Node.js 版本过低（需 22 及以上并支持原生 WebSocket），请升级 Node.js 22+ 后重试。",
+    "NODE_HASH_MISMATCH": "项目内置 Node.js 完整性校验未通过，已安全阻断执行。",
+    "NODE_MANIFEST_INVALID": "项目环境清单中的 Node.js 配置异常，已安全阻断执行。",
+}
+
+_BODY_TEXT_JS = r"""() => {
+  const path = String(location.pathname || '').toLowerCase();
+  if (path === '/web/passport/zp/security.html' || /captcha|verify/.test(path)) {
+    return { signal: 'captcha', text: '' };
+  }
+  if (/login|signin/.test(path)) {
+    return { signal: 'login_required', text: '' };
+  }
+  const visible = e => {
+    if (!e || e.nodeType !== 1) return false;
+    for (let node = e; node; node = node.parentElement) {
+      const s = getComputedStyle(node);
+      if (node.hidden || node.getAttribute('aria-hidden') === 'true' || s.display === 'none' || /hidden|collapse/.test(s.visibility) || Number(s.opacity) === 0) return false;
+    }
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const excluded = 'li[role="listitem"], .chat-list .chat-item, .user-list li, .geek-item, .friend-content, [data-chat-row], .last-msg, .last-message, .chat-msg, .msg-text, .message-content, .chat-message, .text-message, .message-card, .message, .chat-record .message-item, .chat-conversation .message-item';
+  const visibleText = (root, excludeProse = false) => {
+    if (!root) return '';
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (parent && visible(parent) && (!excludeProse || !parent.closest(excluded))) {
+        parts.push(node.textContent || '');
+      }
+    }
+    return parts.join('');
+  };
+  const instruction = /(?:请|完成|进行).{0,8}(?:安全验证|人机验证|验证码)|(?:拖动|按住|滑动|向右拖动).{0,16}滑块|(?:drag|move).{0,16}slider/i;
+  const nodes = [...document.querySelectorAll('body *')].filter(visible);
+  const hasCaptcha = nodes.some(e => {
+    if (e.matches('iframe')) {
+      let source = '';
+      try {
+        const parsed = new URL(e.getAttribute('src') || '', location.href);
+        source = parsed.hostname + ' ' + parsed.pathname;
+      } catch {}
+      return /captcha|verify|verification|geetest|yidun/i.test(source + ' ' + (e.title || ''));
+    }
+    if (e.matches('.geetest_panel, .geetest_slider, .yidun_control, .verify-slider-wrap, #captcha-box')) return true;
+    if (e.matches('[role="dialog"], .dialog-wrap, .boss-popup, .zp-dialog') && instruction.test(visibleText(e))) return true;
+    if (e.matches('input') && /验证码/.test((e.placeholder || '') + ' ' + (e.getAttribute('aria-label') || ''))) return true;
+    if (e.closest(excluded)) return false;
+    const value = (e.innerText || '').trim();
+    return e.children.length === 0 && (
+      (value.length <= 40 && instruction.test(value) && !/开发|设计|负责|经验|测试|功能/.test(value))
+      || /^(验证码|安全验证|人机验证)$/.test(value)
+    );
+  });
+  return {
+    signal: hasCaptcha ? 'captcha' : '',
+    text: visibleText(document.body || document.documentElement, true),
+  };
+}"""
 
 _ROW_COUNT_JS = "(selector) => document.querySelectorAll(selector).length"
 
@@ -500,10 +565,24 @@ class BossChatScanner:
     @staticmethod
     def _check_safety(client: Any) -> None:
         try:
-            _, body = client.evaluate(_BODY_TEXT_JS, timeout_ms=4000)
+            url, body = client.evaluate(_BODY_TEXT_JS, timeout_ms=4000)
         except (BossCdpDisconnectedError, BossCdpTimeoutError):
             raise
         except Exception:
+            return
+        page_path = urlsplit(str(url or getattr(client, "current_url", "") or "")).path.lower()
+        if page_path == "/web/passport/zp/security.html" or "captcha" in page_path or "verify" in page_path:
+            raise ChatScanSafetyStop("captcha", _SAFETY_MESSAGES["captcha"])
+        if "login" in page_path or "signin" in page_path:
+            raise ChatScanSafetyStop("login_required", _SAFETY_MESSAGES["login_required"])
+        if isinstance(body, dict):
+            signal = str(body.get("signal") or "").strip()
+            if signal in _SAFETY_MESSAGES:
+                raise ChatScanSafetyStop(signal, _SAFETY_MESSAGES[signal])
+            text = str(body.get("text") or "")
+            for code in ("login_required", "rate_limit", "account_abnormal"):
+                if any(marker in text for marker in SAFETY[code]):
+                    raise ChatScanSafetyStop(code, _SAFETY_MESSAGES[code])
             return
         text = str(body or "")
         for code, markers in SAFETY.items():
@@ -617,5 +696,14 @@ class BossChatScanner:
                 "CHAT_SCAN_FAILED",
                 "扫描 BOSS 聊天页面超时，请确认浏览器状态后重试。",
             ) from exc
+        except BossCdpError as exc:
+            if exc.code in NODE_ENV_ERROR_CODES:
+                raise ChatScanError(exc.code, _NODE_ENV_MESSAGES[exc.code]) from exc
+            raise ChatScanError("CHAT_SCAN_FAILED", "扫描 BOSS 聊天页面失败，请稍后重试。") from exc
+        except ValueError as exc:
+            code = str(exc)
+            if code in NODE_ENV_ERROR_CODES:
+                raise ChatScanError(code, _NODE_ENV_MESSAGES[code]) from exc
+            raise ChatScanError("CHAT_SCAN_FAILED", "扫描 BOSS 聊天页面失败，请稍后重试。") from exc
         except Exception as exc:
             raise ChatScanError("CHAT_SCAN_FAILED", "扫描 BOSS 聊天页面失败，请稍后重试。") from exc

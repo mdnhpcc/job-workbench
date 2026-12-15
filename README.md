@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/mdnhpcc/job-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/mdnhpcc/job-workbench/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/mdnhpcc/job-workbench?display_name=tag)](https://github.com/mdnhpcc/job-workbench/releases)
-![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![Vue 3 + TypeScript](https://img.shields.io/badge/Frontend-Vue%203%20%2B%20TypeScript-42b883?logo=vuedotjs&logoColor=white)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
 
@@ -90,8 +90,8 @@ flowchart LR
     API["FastAPI 本地服务 (127.0.0.1:8000+)<br/>LocalSecurityMiddleware + 会话 Token 校验"]
     DB[("SQLite v11 状态机<br/>不可变版本 / 断点续跑")]
     AI["多厂商 LLM 适配层<br/>规则预筛 + Schema 校验 + 纠错熔断"]
-    PDF["排版与导出引擎<br/>Chromium PrintToPDF + Poppler 逐页预览"]
-    CDP["Node 24 原生 WebSocket CDP 运行时<br/>静默文件拦截 + 状态机防重发"]
+    PDF["排版与导出引擎<br/>Chrome/Edge PrintToPDF + pypdfium2 逐页预览"]
+    CDP["Node 22+ 原生 WebSocket CDP 运行时<br/>静默文件拦截 + 状态机防重发"]
     CHROME["本地专用 Chrome 调试口<br/>(--remote-debugging-port=9223)"]
 
     UI <-->|"HTTP / 回环校验"| API
@@ -102,7 +102,7 @@ flowchart LR
     CDP <-->|"原生 WebSocket"| CHROME
 ```
 
-1. **自研 Node 24 原生 WebSocket CDP 运行时**
+1. **自研 Node 22+ 原生 WebSocket CDP 运行时**
    - 规避 Playwright 附加外部浏览器在断开时意外关闭用户 Chrome 进程的问题，并原生静默拦截文件选择器完成图片简历发送；
    - 配合后端双步状态机（`send_tasks` / `send_steps`）与页面岗位核验守卫，杜绝串岗发错 HR 或重复投递。
 2. **多阶段 AI 成本与真实性防幻觉治理**
@@ -118,11 +118,26 @@ flowchart LR
 
 ### 方式一：使用 Release ZIP（推荐普通用户）
 
-1. 从 [GitHub Releases](https://github.com/mdnhpcc/job-workbench/releases) 下载最新压缩包并解压至纯英文无空格目录（例如 `C:\job-workbench`）。
-2. 双击根目录 **`启动工作台.bat`**（自动检测 `pwsh.exe` 或系统内置 Windows PowerShell 5.1，若缺失运行环境会给出清晰中文提示）。
-3. 服务就绪后会自动在默认浏览器打开 `http://127.0.0.1:8000`（若 `8000` 被占用会自动顺延尝试后续可用端口）。
+#### 首次使用前准备（仅需一次，任选其一）
 
-> **说明**：轻量级源码 Release 包需本机已安装 Python 3.13（或 `uv`）；首次启动建议安装 Node.js 与 Chrome 后即可使用完整采集、排版预览与发送协同功能。
+运行轻量级 Release 包只需本机具备以下 3 项常见环境（不再强制卡死小版本）：
+- **Python 3.11–3.14** 或 **`uv`**（二选一；首次双击启动会自动在项目目录创建独立 `.venv` 并装齐依赖，后续双击秒开）
+- **Node.js 22 及以上**（用于 BOSS 岗位采集、人工确认发送与 HR 回复监测）
+- **Google Chrome**（用于连接专用调试口采集/发送；若仅使用简历导入与定制 PDF/图片导出，Windows 自带 Microsoft Edge 也可直接支持）
+
+如果你电脑上还没装 `uv` 或 Node.js，可以在 Windows 10/11 终端（PowerShell）粘贴下面一行快捷命令自动安装（装完重开窗口即可）：
+
+```powershell
+winget install astral-sh.uv OpenJS.NodeJS.LTS
+```
+
+也可以前往官网手动下载安装包：[uv](https://docs.astral.sh/uv/getting-started/installation/) / [Python (3.11–3.14)](https://www.python.org/downloads/windows/)、[Node.js (22+ LTS)](https://nodejs.org/)、[Google Chrome](https://www.google.com/chrome/)。
+
+#### 3 步启动
+
+1. 从 [GitHub Releases](https://github.com/mdnhpcc/job-workbench/releases) 下载最新压缩包并解压至纯英文无空格目录（例如 `C:\job-workbench`）。
+2. 双击根目录 **`启动工作台.bat`**（自动兼容 PowerShell 7 与系统自带 Windows PowerShell 5.1；首次启动若未建好 `.venv`，会自动通过 `uv` 或合规系统 Python 在项目内建好隔离环境并安装依赖）。
+3. 服务就绪后会自动在默认浏览器打开 `http://127.0.0.1:8000`（若 `8000` 被占用会自动顺延尝试后续可用端口）。
 
 #### 已有旧版 ZIP 如何更新（保留全部数据与环境）
 
