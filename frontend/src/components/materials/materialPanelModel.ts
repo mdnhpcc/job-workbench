@@ -289,6 +289,18 @@ export const latestReflowFailureMessage = (requests: MaterialRequest[]): string 
   return materialErrorLabel(latest.error_code || 'LOCAL_REFLOW_FAILED')
 }
 
+export const cloneSourceOrder = (order: SourceOrder): SourceOrder => ({
+  project_ids: [...order.project_ids],
+  project_content_ids: Object.fromEntries(
+    Object.entries(order.project_content_ids).map(([key, ids]) => [key, [...ids]]),
+  ),
+  skill_ids: [...order.skill_ids],
+  work_content_ids: Object.fromEntries(
+    Object.entries(order.work_content_ids).map(([key, ids]) => [key, [...ids]]),
+  ),
+  ...(order.section_order ? { section_order: [...order.section_order] } : {}),
+})
+
 export const removeProjectContentItem = (
   order: SourceOrder,
   projectId: string,
@@ -304,6 +316,15 @@ export const removeProjectContentItem = (
   return true
 }
 
+export const removeProject = (order: SourceOrder, projectId: string): boolean => {
+  const hadId = order.project_ids.includes(projectId)
+  const hadContent = Object.prototype.hasOwnProperty.call(order.project_content_ids, projectId)
+  if (!hadId && !hadContent) return false
+  order.project_ids = order.project_ids.filter(id => id !== projectId)
+  delete order.project_content_ids[projectId]
+  return true
+}
+
 export const removeWorkContentItem = (
   order: SourceOrder,
   workId: string,
@@ -312,6 +333,31 @@ export const removeWorkContentItem = (
   const items = order.work_content_ids[workId]
   if (!items || index < 0 || index >= items.length) return false
   items.splice(index, 1)
+  return true
+}
+
+export const removeWorkSubproject = (
+  order: SourceOrder,
+  facts: CandidateFacts | undefined,
+  workId: string,
+  groupId: string,
+): boolean => {
+  const items = order.work_content_ids[workId]
+  if (!items) return false
+  const work = facts?.work_experiences.find(w => w.id === workId)
+  const groupItemIds = new Set(
+    (work?.content ?? []).filter(c => c.group_id === groupId).map(c => c.id),
+  )
+  if (!groupItemIds.size) return false
+  const next = items.filter(id => !groupItemIds.has(id))
+  if (next.length === items.length) return false
+  order.work_content_ids[workId] = next
+  return true
+}
+
+export const removeWorkExperience = (order: SourceOrder, workId: string): boolean => {
+  if (!Object.prototype.hasOwnProperty.call(order.work_content_ids, workId)) return false
+  delete order.work_content_ids[workId]
   return true
 }
 
@@ -332,7 +378,50 @@ export const countRemovedOrderItems = (
   current: SourceOrder | null,
 ): number => {
   if (!baseline || !current) return 0
-  return Math.max(0, totalOrderItems(baseline) - totalOrderItems(current))
+  let removedEmptyWorks = 0
+  for (const [wid, items] of Object.entries(baseline.work_content_ids)) {
+    if (items.length === 0 && !Object.prototype.hasOwnProperty.call(current.work_content_ids, wid)) {
+      removedEmptyWorks += 1
+    }
+  }
+  return Math.max(0, totalOrderItems(baseline) - totalOrderItems(current)) + removedEmptyWorks
+}
+
+const buildResumeIndex = (history: MaterialRequest[]): Map<string, ResumeVersion> => {
+  const map = new Map<string, ResumeVersion>()
+  for (const req of history) {
+    for (const rv of req.resume_versions ?? []) {
+      map.set(rv.id, rv)
+    }
+  }
+  return map
+}
+
+export const findPreviousResumeVersion = (
+  history: MaterialRequest[],
+  currentResume: ResumeVersion | null,
+): ResumeVersion | null => {
+  if (!currentResume?.parent_version_id) return null
+  return buildResumeIndex(history).get(currentResume.parent_version_id) ?? null
+}
+
+export const findOriginResumeVersion = (
+  history: MaterialRequest[],
+  currentResume: ResumeVersion | null,
+): ResumeVersion | null => {
+  if (!currentResume) return null
+  const index = buildResumeIndex(history)
+  const visited = new Set<string>([currentResume.id])
+  let origin: ResumeVersion | null = null
+  let parentId = currentResume.parent_version_id
+  while (parentId && !visited.has(parentId)) {
+    visited.add(parentId)
+    const parent = index.get(parentId)
+    if (!parent) break
+    origin = parent
+    parentId = parent.parent_version_id
+  }
+  return origin
 }
 
 const arraysEqual = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean => {

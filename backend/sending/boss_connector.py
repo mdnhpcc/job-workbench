@@ -15,6 +15,7 @@ from backend.sending.connector import (
     JobClosedFailure,
     SafetyStop,
     UnknownOutcome,
+    _clean_hr_name,
     clean_message_text,
     message_matches,
     normalize,
@@ -94,23 +95,108 @@ JOB_CLOSED_MARKERS = (
     "该职位已关闭",
     "此职位已关闭",
     "岗位已关闭",
+    "该岗位已关闭",
+    "此岗位已关闭",
     "该职位已下线",
     "该职位已下架",
     "职位已下线",
     "职位已下架",
+    "岗位已下线",
+    "该岗位已下线",
+    "岗位已下架",
+    "该岗位已下架",
     "该职位已暂停招聘",
     "职位已暂停招聘",
     "职位暂停招聘",
+    "该岗位已暂停招聘",
+    "岗位已暂停招聘",
+    "岗位暂停招聘",
     "停止招聘",
     "已停止招聘",
     "暂停招聘",
     "招聘已暂停",
     "该职位已招满",
     "职位已招满",
+    "该岗位已招满",
+    "岗位已招满",
     "已招满",
     "该职位暂不招人",
+    "该岗位暂不招人",
+    "岗位暂不招人",
     "暂不招人",
 )
+
+_DETAIL_HR_EXTRACT_JS = r"""() => {
+  try {
+    const clean = v => String(v || '').replace(/[\u200b-\u200f\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+    const activeToken = '(?:在线|刚刚活跃|今日活跃|今天活跃|本周活跃|本月活跃|半年前活跃|数月前活跃|一年前活跃|[0-9一二两三四五六七八九十]+(?:日|天|周|个?月|年)(?:内|前)活跃)';
+    const sepActiveRe = new RegExp('\\s*[·•|\\-—]\\s*' + activeToken + '.*$');
+    const tailActiveRe = new RegExp('\\s*' + activeToken + '\\s*$');
+    const stripActive = raw => {
+      let t = clean(raw);
+      while (t) {
+        const next = t.replace(sepActiveRe, '').replace(tailActiveRe, '').trim();
+        if (next === t) break;
+        t = next;
+      }
+      return t;
+    };
+    const pickText = selectors => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el) continue;
+        const t = clean(el.innerText || el.textContent || '');
+        if (t) return t;
+      }
+      return '';
+    };
+    let hrActive = '';
+    const attrActive = document.querySelector('[data-hr-active]');
+    if (attrActive) {
+      hrActive = clean(attrActive.getAttribute('data-hr-active') || attrActive.innerText || attrActive.textContent || '');
+    }
+    if (!hrActive) {
+      hrActive = pickText(['.boss-active-time', '.boss-online-tag']);
+    }
+    let hrTitle = '';
+    const attrTitle = document.querySelector('[data-hr-title]');
+    if (attrTitle) {
+      hrTitle = clean(attrTitle.getAttribute('data-hr-title') || attrTitle.innerText || attrTitle.textContent || '');
+    }
+    if (!hrTitle) {
+      hrTitle = pickText(['.boss-info-attr', '.job-boss-info .boss-info-attr', '.sider-boss .boss-info-attr']);
+    }
+    let hrName = '';
+    const attrName = document.querySelector('[data-hr-name]');
+    if (attrName) {
+      hrName = stripActive(attrName.getAttribute('data-hr-name') || attrName.innerText || attrName.textContent || '');
+    }
+    if (!hrName) {
+      for (const sel of ['.job-boss-info .name', '.sider-boss .name']) {
+        const el = document.querySelector(sel);
+        if (!el) continue;
+        const clone = el.cloneNode(true);
+        for (const child of clone.querySelectorAll('.boss-active-time, .boss-online-tag')) {
+          if (!hrActive) hrActive = clean(child.textContent || '');
+          child.remove();
+        }
+        const t = stripActive(clone.textContent || '');
+        if (t) {
+          hrName = t;
+          break;
+        }
+      }
+    }
+    if (!hrActive) {
+      const rawName = pickText(['.job-boss-info .name', '.sider-boss .name']);
+      const m = rawName.match(new RegExp(activeToken));
+      if (m) hrActive = clean(m[0]);
+    }
+    return { hr_name: hrName, hr_title: hrTitle, hr_active: hrActive };
+  } catch {
+    return { hr_name: '', hr_title: '', hr_active: '' };
+  }
+}"""
 
 _BODY_TEXT_JS = r"""() => {
   const path = String(location.pathname || '').toLowerCase();
@@ -270,7 +356,7 @@ _CONTACT_EVAL_JS = """() => {
   return { clicked: true, redirectUrl: best.redirectUrl || '', x, y };
 }"""
 
-_POPUP_INSPECT_JS = """() => {
+_POPUP_INSPECT_JS = r"""() => {
   const isVisible = el => {
     if (!el) return false;
     const style = window.getComputedStyle(el);
@@ -321,6 +407,14 @@ _POPUP_INSPECT_JS = """() => {
       y: rect.top + rect.height / 2
     };
   };
+  const switchJobRe = /您与该\s*Boss\s*已沟通过|更换沟通职位将通知\s*Boss|更换沟通职位/i;
+  for (const dlg of document.querySelectorAll('.dialog-wrap, .boss-popup, .zp-dialog, [role="dialog"], .el-dialog')) {
+    if (!isVisible(dlg)) continue;
+    const dlgText = String(dlg.innerText || dlg.textContent || '');
+    if (switchJobRe.test(dlgText) || (/已沟通过/.test(dlgText) && /沟通新职位/.test(dlgText))) {
+      return { kind: 'switch_job_confirm' };
+    }
+  }
   const presetPattern = /预设招呼语|默认招呼语|自动招呼语|打招呼语/;
   for (const el of document.querySelectorAll('.greet-boss-pop, .greet-pop')) {
     if (isVisible(el)) {
@@ -342,18 +436,59 @@ _POPUP_INSPECT_JS = """() => {
   return { kind: 'none' };
 }"""
 
-_OBSERVE_TARGET_JS = """() => {
+_OBSERVE_TARGET_JS = r"""() => {
   const url = String(location.href || '');
   const isChatPage = url.includes('/web/geek/chat') || url.includes('/chat.html');
   const activeSel = '.chat-conversation, .friend-content.selected, .chat-user .selected, .position-main, .chat-op, .job-info, #conversation';
+  const sidebarSel = '.chat-user, .user-list, #chat-list';
+  const isInUnselectedSidebar = el => {
+    const sb = el && el.closest ? el.closest(sidebarSel) : null;
+    return Boolean(sb && !el.closest('.selected'));
+  };
+  const extractSafeText = root => {
+    if (!root) return '';
+    const parts = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let tn;
+    while ((tn = walker.nextNode())) {
+      const parent = tn.parentElement;
+      if (!parent || isInUnselectedSidebar(parent)) continue;
+      const val = String(tn.textContent || '').trim();
+      if (val) parts.push(val);
+    }
+    return parts.join('\n');
+  };
+  const collectSafeHtmlRoots = (el, out) => {
+    if (!el || el.nodeType !== 1) return;
+    if (isInUnselectedSidebar(el)) return;
+    if (!el.matches(sidebarSel) && !el.querySelector(sidebarSel)) {
+      out.push(el);
+      return;
+    }
+    for (const child of el.children) {
+      collectSafeHtmlRoots(child, out);
+    }
+  };
+
+  const activeNodes = Array.from(document.querySelectorAll(activeSel)).filter(el => !isInUnselectedSidebar(el));
+  const fallbackContainers = activeNodes.length === 0
+    ? Array.from(document.querySelectorAll('.chat-container'))
+    : [];
+  const usingFallbackContainer = activeNodes.length === 0 && fallbackContainers.length > 0;
+  const domRoots = activeNodes.length > 0 ? activeNodes : fallbackContainers;
+
   let observedText = '';
   if (isChatPage) {
-    const activeNodes = Array.from(document.querySelectorAll(activeSel));
     if (activeNodes.length > 0) {
       observedText = activeNodes
-        .map(el => String(el.innerText || el.textContent || '').trim())
+        .map(el => (el.querySelector(sidebarSel) ? extractSafeText(el) : String(el.innerText || el.textContent || '').trim()))
         .filter(Boolean)
-        .join('\\n');
+        .join('\n');
+    } else if (fallbackContainers.length > 0) {
+      observedText = fallbackContainers
+        .map(el => extractSafeText(el))
+        .filter(Boolean)
+        .join('\n');
     } else {
       observedText = document.body ? String(document.body.innerText || '') : '';
     }
@@ -364,16 +499,135 @@ _OBSERVE_TARGET_JS = """() => {
     url,
     text: observedText
   };
-  const fields = ['brandName', 'companyName', 'jobName', 'positionName', 'encryptJobId', 'jobId'];
-  const hosts = document.querySelectorAll('.chat-conversation, .friend-content.selected, .chat-user .selected, .position-main, .chat-op, .job-info, #conversation, .chat-container');
+  const clean = v => String(v || '').replace(/[\u200b-\u200f\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+  const activeToken = '(?:在线|刚刚活跃|今日活跃|今天活跃|本周活跃|本月活跃|半年前活跃|数月前活跃|一年前活跃|[0-9一二两三四五六七八九十]+(?:日|天|周|个?月|年)(?:内|前)活跃)';
+  const sepActiveRe = new RegExp('\\s*[·•|\\-—]\\s*' + activeToken + '.*$');
+  const tailActiveRe = new RegExp('\\s*' + activeToken + '\\s*$');
+  const stripActive = raw => {
+    let t = clean(raw);
+    while (t) {
+      const next = t.replace(sepActiveRe, '').replace(tailActiveRe, '').trim();
+      if (next === t) break;
+      t = next;
+    }
+    return t;
+  };
+  const jobIds = new Set();
+  const addJobId = raw => {
+    const id = clean(raw);
+    if (id && jobIds.size < 20) jobIds.add(id);
+  };
+  const detailPathRe = /\/job_detail\/([A-Za-z0-9_-]+)\.html/g;
+  const htmlJobIdRe = /(?:encryptJobId|jobId)["']?\s*[:=]\s*["']?([A-Za-z0-9_-]{6,})/gi;
+  const attrSel = '[data-job-id], [data-encrypt-job-id], [data-jid], [data-boss-id], [data-encrypt-boss-id]';
+  const hrSelectors = ['.boss-name', '.name-text', '.job-boss-info .name', '[data-hr-name]'];
+  const companySelectors = ['.company-name', '.name-box span:nth-child(2)', '[data-company]'];
+
+  for (const node of domRoots) {
+    try {
+      const rawAttrNodes = node.matches(attrSel)
+        ? [node, ...Array.from(node.querySelectorAll(attrSel))]
+        : Array.from(node.querySelectorAll(attrSel));
+      const attrNodes = rawAttrNodes.filter(el => !isInUnselectedSidebar(el));
+      for (const el of attrNodes) {
+        const jid = el.getAttribute('data-encrypt-job-id') || el.getAttribute('data-job-id') || el.getAttribute('data-jid') || '';
+        if (jid) {
+          addJobId(jid);
+          if (!result.encryptJobId && el.getAttribute('data-encrypt-job-id')) result.encryptJobId = clean(el.getAttribute('data-encrypt-job-id'));
+          if (!result.jobId && el.getAttribute('data-job-id')) result.jobId = clean(el.getAttribute('data-job-id'));
+        }
+        const ebid = el.getAttribute('data-encrypt-boss-id') || '';
+        const bid = el.getAttribute('data-boss-id') || '';
+        if (ebid && !result.encryptBossId) result.encryptBossId = clean(ebid);
+        if (bid && !result.bossId) result.bossId = clean(bid);
+      }
+      for (const anchor of node.querySelectorAll('a[href]')) {
+        if (isInUnselectedSidebar(anchor)) continue;
+        const href = String(anchor.getAttribute('href') || '');
+        if (!href) continue;
+        detailPathRe.lastIndex = 0;
+        let m;
+        while ((m = detailPathRe.exec(href)) !== null) {
+          addJobId(m[1]);
+        }
+        try {
+          const baseUrl = /^https?:\/\//i.test(location.href) ? location.href : 'https://www.zhipin.com';
+          const parsed = new URL(href, baseUrl);
+          for (const qk of ['encryptJobId', 'jobId', 'jid']) {
+            const qv = parsed.searchParams.get(qk);
+            if (qv) addJobId(qv);
+          }
+        } catch { /* ignore invalid href */ }
+      }
+      const safeHtmlRoots = [];
+      collectSafeHtmlRoots(node, safeHtmlRoots);
+      for (const htmlEl of safeHtmlRoots) {
+        if (jobIds.size >= 20) break;
+        const html = String(htmlEl.outerHTML || '');
+        if (!html) continue;
+        detailPathRe.lastIndex = 0;
+        let hm;
+        while ((hm = detailPathRe.exec(html)) !== null) {
+          addJobId(hm[1]);
+          if (jobIds.size >= 20) break;
+        }
+        if (jobIds.size < 20) {
+          htmlJobIdRe.lastIndex = 0;
+          while ((hm = htmlJobIdRe.exec(html)) !== null) {
+            addJobId(hm[1]);
+            if (jobIds.size >= 20) break;
+          }
+        }
+      }
+      if (!result.hrName) {
+        for (const sel of hrSelectors) {
+          const matches = node.matches(sel)
+            ? [node, ...Array.from(node.querySelectorAll(sel))]
+            : Array.from(node.querySelectorAll(sel));
+          const el = matches.find(cand => !isInUnselectedSidebar(cand));
+          if (!el) continue;
+          let rawHr = el.getAttribute('data-hr-name') || '';
+          if (!rawHr) {
+            const clone = el.cloneNode(true);
+            for (const child of clone.querySelectorAll('.boss-active-time, .boss-online-tag')) {
+              child.remove();
+            }
+            rawHr = clone.textContent || '';
+          }
+          const cleanedHr = stripActive(rawHr);
+          if (cleanedHr) {
+            result.hrName = cleanedHr;
+            break;
+          }
+        }
+      }
+      if (!result.observedCompany) {
+        for (const sel of companySelectors) {
+          const matches = node.matches(sel)
+            ? [node, ...Array.from(node.querySelectorAll(sel))]
+            : Array.from(node.querySelectorAll(sel));
+          const el = matches.find(cand => !isInUnselectedSidebar(cand));
+          if (!el) continue;
+          const comp = clean(el.getAttribute('data-company') || el.innerText || el.textContent || '');
+          if (comp) {
+            result.observedCompany = comp;
+            break;
+          }
+        }
+      }
+    } catch { /* ignore DOM inspection errors */ }
+  }
+
+  const fields = ['brandName', 'companyName', 'jobName', 'positionName', 'encryptJobId', 'jobId', 'encryptBossId', 'bossId', 'bossName', 'hrName'];
+  const priorityKeys = ['$data', '$props', 'currentChat', 'conversation', 'chat', 'jobInfo', 'positionInfo', 'currentFriend', 'friendInfo', 'data', 'item'];
+  const skipKeys = new Set(['$el', '$parent', '$root', '$options', '$refs', '$slots', '$scopedSlots', '$children', '$store', '_vnode', '_renderProxy', '_watchers', '_watcher', '_c', '_staticTrees', '_uid', '__proto__', 'chatList', 'friendList', 'userList', 'sessionList', 'conversationList', 'contactList', 'list', 'list$']);
   const pickFrom = obj => {
-    if (!obj || typeof obj !== 'object') return;
     for (const key of fields) {
       if (result[key]) continue;
       try {
         const val = obj[key];
         if (typeof val === 'string' && val.trim()) {
-          result[key] = val.trim();
+          result[key] = (key === 'hrName' || key === 'bossName') ? stripActive(val) : val.trim();
         } else if (typeof val === 'number' && Number.isFinite(val)) {
           result[key] = String(val);
         }
@@ -382,14 +636,63 @@ _OBSERVE_TARGET_JS = """() => {
       }
     }
   };
-  for (const host of hosts) {
-    let vm = null;
-    try { vm = host.__vue__ || null; } catch { vm = null; }
-    if (!vm || typeof vm !== 'object') continue;
-    pickFrom(vm);
-    for (const nestedKey of ['currentChat', 'conversation', 'chat', 'jobInfo', 'positionInfo', 'currentFriend', 'friendInfo', 'data', 'item']) {
-      try { pickFrom(vm[nestedKey]); } catch { /* ignore */ }
+  const isTraversable = obj => {
+    if (!obj || typeof obj !== 'object') return false;
+    if (obj.nodeType) return false;
+    if (obj instanceof Date || obj instanceof RegExp) return false;
+    if (Array.isArray(obj) && obj.length > 50) return false;
+    return true;
+  };
+  const visited = new WeakSet();
+  let visitedCount = 0;
+  const maxVisited = 120;
+  const maxDepth = usingFallbackContainer ? 0 : 4;
+  const queue = [];
+  for (const host of domRoots) {
+    let vm2 = null;
+    let vm3 = null;
+    try { vm2 = host.__vue__ || null; } catch { vm2 = null; }
+    try { vm3 = (host.__vueParentComponent && host.__vueParentComponent.proxy) || null; } catch { vm3 = null; }
+    for (const seed of [vm2, vm3]) {
+      if (isTraversable(seed) && !visited.has(seed) && visitedCount < maxVisited) {
+        visited.add(seed);
+        visitedCount += 1;
+        queue.push({ obj: seed, depth: 0 });
+      }
     }
+  }
+  let qi = 0;
+  while (qi < queue.length) {
+    const { obj, depth } = queue[qi++];
+    pickFrom(obj);
+    if (depth >= maxDepth || visitedCount >= maxVisited) continue;
+    const nextKeys = [];
+    for (const pk of priorityKeys) nextKeys.push(pk);
+    let ownKeys = [];
+    try { ownKeys = Object.keys(obj); } catch { ownKeys = []; }
+    for (const ok of ownKeys) {
+      if (!skipKeys.has(ok) && !ok.startsWith('_') && !ok.startsWith('$') && !priorityKeys.includes(ok)) {
+        nextKeys.push(ok);
+      }
+    }
+    for (const key of nextKeys) {
+      if (visitedCount >= maxVisited) break;
+      if (skipKeys.has(key)) continue;
+      let child = null;
+      try { child = obj[key]; } catch { continue; }
+      if (!isTraversable(child) || visited.has(child)) continue;
+      if (usingFallbackContainer && Array.isArray(child)) continue;
+      visited.add(child);
+      visitedCount += 1;
+      queue.push({ obj: child, depth: depth + 1 });
+    }
+  }
+
+  if (jobIds.size > 0) {
+    result.htmlJobIds = Array.from(jobIds).join(' ');
+  }
+  if (!result.observedCompany) {
+    result.observedCompany = result.brandName || result.companyName || '';
   }
   return result;
 }"""
@@ -511,10 +814,20 @@ _CHAT_LIST_TEXTS_JS = """(selector) => Array.from(document.querySelectorAll(sele
     n.matches('.status-loading, [class*="loading"], [class*="spinner"]') ||
     n.querySelector('.status-loading, [class*="loading"], [class*="spinner"]')
   );
+  const failSel = '.message-status.status-error, .status-error, .status-fail, .failed, [data-status="failed"]';
+  const statusEl = n.querySelector('.message-status, .msg-status, .status, [class*="message-status"]');
+  const statusText = String(statusEl?.innerText || statusEl?.textContent || '').trim();
+  const failed = Boolean(
+    n.matches(failSel) ||
+    statusEl?.matches(failSel) ||
+    n.querySelector(failSel) ||
+    /失败|重发|重试/.test(statusText)
+  );
   return {
     text: String(n.innerText || n.textContent || ''),
     company: nameBoxCompany,
-    loading
+    loading,
+    failed
   };
 })"""
 
@@ -926,6 +1239,34 @@ class BossChatSession:
         self._before_target_ids: set[str] = set()
         self._job_target_id: str | None = None
         self._toolbar_settled = False
+        self._binding_info: dict[str, str] = {}
+
+    def _record_binding(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        candidates = {
+            "hr_name": _clean_hr_name(str(data.get("hr_name") or data.get("hrName") or data.get("bossName") or "")),
+            "hr_title": str(data.get("hr_title") or data.get("hrTitle") or "").strip(),
+            "hr_active": str(data.get("hr_active") or data.get("hrActive") or "").strip(),
+            "encrypt_boss_id": str(
+                data.get("encrypt_boss_id") or data.get("encryptBossId") or data.get("bossId") or ""
+            ).strip(),
+            "observed_company": str(
+                data.get("observed_company")
+                or data.get("observedCompany")
+                or data.get("brandName")
+                or data.get("companyName")
+                or ""
+            ).strip(),
+        }
+        for key, value in candidates.items():
+            if value:
+                self._binding_info[key] = value
+
+    def _with_binding(self, result: dict[str, Any]) -> dict[str, Any]:
+        if self._binding_info:
+            return {**result, "binding_info": dict(self._binding_info)}
+        return result
 
     def __enter__(self) -> BossChatSession:
         return self
@@ -944,6 +1285,7 @@ class BossChatSession:
         self._mode = ""
         self._job_target_id = None
         self._toolbar_settled = False
+        self._binding_info = {}
 
     def _ensure_client(self) -> Any:
         if self._client is None:
@@ -976,13 +1318,27 @@ class BossChatSession:
                 self._connector._wait_seconds(dwell)
 
         self._connector._wait_for_job_detail_ready(client, self._snapshot)
+        try:
+            _, detail_hr = client.evaluate(_DETAIL_HR_EXTRACT_JS, timeout_ms=3000)
+        except Exception:
+            detail_hr = None
+        if isinstance(detail_hr, dict):
+            self._record_binding(detail_hr)
+
+        effective_snapshot = (
+            {**self._snapshot, "detail_hr_name": self._binding_info["hr_name"]}
+            if self._binding_info.get("hr_name")
+            else self._snapshot
+        )
+
         click_info = self._connector._click_contact_button(client)
         mode, payload = self._connector._resolve_chat_or_popup(
             client,
             self._before_target_ids,
             self._job_target_id,
-            self._snapshot,
+            effective_snapshot,
             click_info,
+            on_observed=self._record_binding,
         )
 
         if mode == "preset_greeting":
@@ -994,10 +1350,11 @@ class BossChatSession:
             self._connector._wait_after_preset_confirm(client)
             self._mode = "preset_greeting_confirmed"
             self._prepared = True
-            return {"preset_greeting_used": True}
+            return self._with_binding({"preset_greeting_used": True})
 
         if mode == "chat_page":
-            self._connector._wait_for_chat_target(client, self._snapshot)
+            chat_observed = self._connector._wait_for_chat_target(client, effective_snapshot)
+            self._record_binding(chat_observed)
             self._connector._wait_for_chat_composer_ready(client)
 
         self._mode = mode
@@ -1036,7 +1393,7 @@ class BossChatSession:
             assert client is not None
 
             if self._mode == "preset_greeting_confirmed":
-                return {"preset_greeting_used": True}
+                return self._with_binding({"preset_greeting_used": True})
 
             if self._mode == "popup_dialog":
                 if kind == "image":
@@ -1048,7 +1405,7 @@ class BossChatSession:
                     expected,
                     mark_acted,
                 )
-                return {"preset_greeting_used": False}
+                return self._with_binding({"preset_greeting_used": False})
 
             # Standard chat_page mode
             self._connector._safety(client, uncertain=False)
@@ -1056,7 +1413,7 @@ class BossChatSession:
             if kind == "text":
                 pre_state = self._connector._delivery_state(client, expected, kind="text")
                 if pre_state == "delivered":
-                    return {"preset_greeting_used": False}
+                    return self._with_binding({"preset_greeting_used": False})
                 if pre_state in {"pending", "failed"}:
                     raise UnknownOutcome("EXISTING_MESSAGE_PENDING_OR_FAILED")
 
@@ -1132,7 +1489,7 @@ class BossChatSession:
                 kind=kind,
                 baseline=baseline,
             )
-            return {"preset_greeting_used": False}
+            return self._with_binding({"preset_greeting_used": False})
         except (BeforeActionFailure, UnknownOutcome, SafetyStop) as exc:
             # Keep the prepared background chat/popup tab alive when image upload is unavailable
             # pre-action so the fallback text step executes immediately in the same session.
@@ -1301,6 +1658,10 @@ class BossChatConnector:
             for key, value in raw.items():
                 if isinstance(value, str) and value.strip():
                     observed[str(key)] = value.strip()
+                elif isinstance(value, (list, tuple)):
+                    joined = " ".join(str(item).strip() for item in value if isinstance(item, str) and item.strip())
+                    if joined:
+                        observed[str(key)] = joined
         return observed
 
     def _safety(self, client: Any, *, uncertain: bool) -> None:
@@ -1346,14 +1707,14 @@ class BossChatConnector:
                 self._poll_sleep(interval_sec)
         raise BeforeActionFailure("CHAT_TARGET_MISMATCH")
 
-    def _wait_for_chat_target(self, client: Any, snapshot: dict[str, Any]) -> None:
+    def _wait_for_chat_target(self, client: Any, snapshot: dict[str, Any]) -> dict[str, str]:
         attempts = 10 if self._test_origin else 25
         interval_sec = 0.12 if self._test_origin else 0.4
         for attempt in range(attempts):
             self._safety(client, uncertain=False)
             observed = self._observe_target(client)
             if target_matches(snapshot, observed):
-                return
+                return observed
             if attempt + 1 < attempts:
                 self._poll_sleep(interval_sec)
         raise BeforeActionFailure("CHAT_TARGET_MISMATCH")
@@ -1564,6 +1925,8 @@ class BossChatConnector:
         job_target_id: str | None,
         snapshot: dict[str, Any],
         click_info: dict[str, Any],
+        *,
+        on_observed: Callable[[dict[str, str]], None] | None = None,
     ) -> tuple[str, Any]:
         attempts = 20 if self._test_origin else 50
         interval_sec = 0.12 if self._test_origin else 0.4
@@ -1585,6 +1948,10 @@ class BossChatConnector:
                 inspection = None
 
             popup_kind = inspection.get("kind") if isinstance(inspection, dict) else "none"
+
+            # Branch D: Same HR contacted on another job -> never click confirm, stop immediately.
+            if popup_kind == "switch_job_confirm":
+                raise BeforeActionFailure("HR_ALREADY_CONTACTED_OTHER_JOB")
 
             # Branch C: Preset greeting confirmation popup -> confirm once without duplicate custom send.
             if popup_kind == "preset_greeting":
@@ -1615,6 +1982,8 @@ class BossChatConnector:
                 if has_any:
                     observed = self._observe_target(client)
                     if target_matches(snapshot, observed):
+                        if on_observed is not None:
+                            on_observed(observed)
                         if job_target_id and job_target_id != adopted_popup_id:
                             client.close_target(job_target_id)
                         return ("chat_page", None)
@@ -1625,11 +1994,15 @@ class BossChatConnector:
             if _is_chat_url(current_url) and has_any:
                 observed = self._observe_target(client)
                 if target_matches(snapshot, observed):
+                    if on_observed is not None:
+                        on_observed(observed)
                     return ("chat_page", None)
 
             if not _is_chat_url(current_url) and has_chat_input:
                 observed = self._observe_target(client)
                 if target_matches(snapshot, observed):
+                    if on_observed is not None:
+                        on_observed(observed)
                     return ("chat_page", None)
 
             if attempt == real_click_attempt and not real_clicked and adopted_popup_id is None and not _is_chat_url(current_url):
@@ -1667,6 +2040,8 @@ class BossChatConnector:
             self._safety(client, uncertain=False)
             observed = self._observe_target(client)
             if target_matches(snapshot, observed) and has_any:
+                if on_observed is not None:
+                    on_observed(observed)
                 if adopted_popup_id and job_target_id and job_target_id != adopted_popup_id:
                     client.close_target(job_target_id)
                 return ("chat_page", None)
@@ -1750,7 +2125,7 @@ class BossChatConnector:
         alt_token = normalize(expected) if kind == "image" else ""
         for row in rows:
             if isinstance(row, dict):
-                if row.get("loading"):
+                if row.get("loading") or row.get("failed"):
                     continue
                 raw_text = str(row.get("text") or "")
                 raw_company = str(row.get("company") or "")

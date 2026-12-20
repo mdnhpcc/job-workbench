@@ -67,8 +67,11 @@ def test_groups_share_existing_limit_and_render_original_headings_once(tmp_path)
         assert_verbatim(altered, frozen)
     frozen["limits"]["project_items"] = 3
     frozen["resume_selection"]["projects"][0]["item_display_count"] = 3
+    trimmed, _ = validate_resume_only(canonical_json(value), frozen, id_maps)
+    assert len(trimmed.project_content_ids[parent["id"]]) == 3
+    from backend.materials.contract import _validate_resume
     with pytest.raises(ContractError):
-        validate_resume_only(canonical_json(value), frozen, id_maps)
+        _validate_resume(choice, frozen)
 
 
 @pytest.mark.parametrize("section", ["project_content_ids", "work_content_ids"])

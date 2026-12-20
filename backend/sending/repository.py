@@ -635,6 +635,27 @@ class SendRepository:
                 "version_seq": cursor.lastrowid,
             }
 
+    def transition_to_rejected(self, job_id: int, note: str = "") -> dict[str, Any] | None:
+        """Transition an awaiting_reply or communicating job to rejected after high-confidence rejection detection."""
+        with transaction(self.path) as cx:
+            if not cx.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
+                return None
+            current, _ = _effective_status(cx, job_id)
+            if current not in {"awaiting_reply", "communicating"}:
+                return None
+            safe_note = (note or "").strip()[:200]
+            cursor = cx.execute(
+                """INSERT INTO job_followup_status_versions(job_id,status,previous_status,source,note,created_at)
+                VALUES(?, 'rejected', ?, 'send', ?, ?)""",
+                (job_id, current, safe_note, now_text()),
+            )
+            return {
+                "job_id": job_id,
+                "status": "rejected",
+                "previous_status": current,
+                "version_seq": cursor.lastrowid,
+            }
+
     def successful_send_types(self, job_ids: list[int]) -> dict[int, str]:
         if not job_ids:
             return {}

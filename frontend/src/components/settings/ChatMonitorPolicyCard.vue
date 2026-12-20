@@ -15,6 +15,7 @@ const monitorPolicyForm = ref<ChatMonitorPolicy>({
   interval_minutes: 15,
   daily_scan_limit: 40,
   only_within_send_window: true,
+  auto_reject_enabled: true,
 })
 const monitorPolicy = ref<ChatMonitorPolicyResponse | null>(null)
 const monitorPolicyLoading = ref(false)
@@ -27,6 +28,7 @@ function applyMonitorPolicyResponse(resp: ChatMonitorPolicyResponse) {
     interval_minutes: resp.interval_minutes,
     daily_scan_limit: resp.daily_scan_limit,
     only_within_send_window: Boolean(resp.only_within_send_window),
+    auto_reject_enabled: resp.auto_reject_enabled ?? true,
   }
   monitorPolicyError.value = ''
 }
@@ -158,6 +160,14 @@ onMounted(() => {
       <el-switch
         v-model="monitorPolicyForm.only_within_send_window"
         aria-label="仅在发送时间窗口内自动监测"
+        @change="monitorPolicyError = ''"
+      />
+    </div>
+    <div class="policy-switch-row monitor-window-switch">
+      <span>自动标记明确拒信（高置信度，默认开启，看板可撤回）</span>
+      <el-switch
+        v-model="monitorPolicyForm.auto_reject_enabled"
+        aria-label="自动标记明确拒信"
         @change="monitorPolicyError = ''"
       />
     </div>

@@ -90,6 +90,7 @@ describe('Stage 5C-1 onboarding hints in Settings and Collection', () => {
       refresh_encounter_interval: 5,
       skip_headhunter: false,
       skip_daily_or_hourly: false,
+      skip_inactive_hr: false,
     }
     const advSearch: SearchSnapshot = {
       filter_version: 2,

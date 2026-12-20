@@ -95,6 +95,7 @@ def test_chat_monitor_policy_validation_and_state_rollover(tmp_path: Path) -> No
         "interval_minutes": 15,
         "daily_scan_limit": 40,
         "only_within_send_window": True,
+        "auto_reject_enabled": True,
     }
 
     assert validate_chat_monitor_policy(
@@ -109,7 +110,18 @@ def test_chat_monitor_policy_validation_and_state_rollover(tmp_path: Path) -> No
         "interval_minutes": 5,
         "daily_scan_limit": 200,
         "only_within_send_window": False,
+        "auto_reject_enabled": True,
     }
+
+    assert validate_chat_monitor_policy(
+        {
+            "auto_enabled": True,
+            "interval_minutes": 5,
+            "daily_scan_limit": 200,
+            "only_within_send_window": False,
+            "auto_reject_enabled": False,
+        }
+    )["auto_reject_enabled"] is False
 
     invalid_cases = [
         "not-a-dict",
@@ -121,6 +133,7 @@ def test_chat_monitor_policy_validation_and_state_rollover(tmp_path: Path) -> No
         {**defaults, "daily_scan_limit": 0},
         {**defaults, "daily_scan_limit": 201},
         {**defaults, "only_within_send_window": "true"},
+        {**defaults, "auto_reject_enabled": "yes"},
     ]
     for bad in invalid_cases:
         with pytest.raises(ValueError, match="INVALID_CHAT_MONITOR_POLICY"):
@@ -206,13 +219,13 @@ def test_is_genuine_hr_reply_filters_system_own_and_badges() -> None:
     own_greetings = ["您好，我对贵司后端工程师岗位非常感兴趣，希望能沟通一下。"]
 
     for marker in SYSTEM_MESSAGE_MARKERS:
-        assert not is_genuine_hr_reply({"latest_message": marker, "unread_count": 1}, own_greetings)
+        assert not is_genuine_hr_reply({"latest_message": marker, "unread_count": 0}, own_greetings)
         assert not is_genuine_hr_reply({"latest_message": f"{marker}：详情", "unread_count": 0}, own_greetings)
 
     for short in ("打了个招呼", "正在沟通", "开始沟通"):
-        assert not is_genuine_hr_reply({"latest_message": short, "unread_count": 1}, own_greetings)
+        assert not is_genuine_hr_reply({"latest_message": short, "unread_count": 0}, own_greetings)
 
-    assert not is_genuine_hr_reply({"latest_message": "", "unread_count": 1}, own_greetings)
+    assert not is_genuine_hr_reply({"latest_message": "", "unread_count": 0}, own_greetings)
     assert not is_genuine_hr_reply({"latest_message": "你好，请问方便沟通吗", "last_is_self": True, "unread_count": 0}, own_greetings)
     assert not is_genuine_hr_reply({"latest_message": "你好，请问方便沟通吗", "has_own_status_badge": True, "unread_count": 0}, own_greetings)
     assert not is_genuine_hr_reply(
@@ -220,6 +233,8 @@ def test_is_genuine_hr_reply_filters_system_own_and_badges() -> None:
         own_greetings,
     )
 
+    # Genuine HR unread red-dot fallback allows empty/stale-greeting rows (bot rows remain blocked)
+    assert is_genuine_hr_reply({"hr_name": "张女士", "latest_message": "", "unread_count": 1}, own_greetings)
     assert is_genuine_hr_reply(
         {"latest_message": "你好，简历看到了，今天下午方便约个电话沟通吗？", "last_is_self": False, "has_own_status_badge": False, "unread_count": 1},
         own_greetings,

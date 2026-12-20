@@ -18,6 +18,7 @@ def default_chat_monitor_policy() -> dict[str, Any]:
         "interval_minutes": 15,
         "daily_scan_limit": 40,
         "only_within_send_window": True,
+        "auto_reject_enabled": True,
     }
 
 
@@ -45,11 +46,16 @@ def validate_chat_monitor_policy(payload: dict[str, Any]) -> dict[str, Any]:
     interval_minutes = _require_int_range(payload, "interval_minutes", 5, 60, "自动监测间隔（分钟）")
     daily_scan_limit = _require_int_range(payload, "daily_scan_limit", 1, 200, "每日扫描上限")
     only_within_send_window = _require_bool(payload, "only_within_send_window", "仅在发送时间窗口内自动监测")
+    if "auto_reject_enabled" not in payload:
+        auto_reject_enabled = True
+    else:
+        auto_reject_enabled = _require_bool(payload, "auto_reject_enabled", "自动标记明确拒信开关")
     return {
         "auto_enabled": auto_enabled,
         "interval_minutes": interval_minutes,
         "daily_scan_limit": daily_scan_limit,
         "only_within_send_window": only_within_send_window,
+        "auto_reject_enabled": auto_reject_enabled,
     }
 
 

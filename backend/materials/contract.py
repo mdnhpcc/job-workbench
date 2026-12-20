@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.materials.project_order import chronological_work_group_order
 from backend.materials.prompts import GREETING_OUTPUT_SCHEMA_VERSION, OUTPUT_SCHEMA_VERSION
+from backend.profiles.schemas import active_resume_selection
 
 
 class ContractError(ValueError):
@@ -93,8 +94,12 @@ def validate_greeting_evidence(text:str,evidence_ids:list[str],facts:dict[str,An
     if any(claim not in source_text for claim in years):raise ContractError(["GREETING_EXPLICIT_CONTRADICTION"])
 
 
+def _active_selection(frozen: dict[str, Any]) -> dict[str, Any]:
+    return active_resume_selection(frozen.get("resume_selection") or {}, frozen.get("candidate_facts") or {})
+
+
 def effective_project_item_limit(frozen: dict[str, Any], project_id: str) -> int:
-    selection = frozen.get("resume_selection", {})
+    selection = _active_selection(frozen)
     base = int(frozen.get("limits", {}).get("project_items", selection.get("project_item_display_count", 0)))
     parent = next((x for x in selection.get("projects", []) if x.get("id") == project_id), None)
     if parent and parent.get("item_display_count") is not None:
@@ -103,7 +108,7 @@ def effective_project_item_limit(frozen: dict[str, Any], project_id: str) -> int
 
 
 def work_bucket_limits(frozen: dict[str, Any], work_id: str) -> tuple[int, dict[str, int], bool]:
-    selection = frozen.get("resume_selection", {})
+    selection = _active_selection(frozen)
     base = int(frozen.get("limits", {}).get("work_items", selection.get("work_item_display_count", 0)))
     parent = next((x for x in selection.get("work_experiences", []) if x.get("id") == work_id), None)
     overview_limit = int(parent["item_display_count"]) if parent and parent.get("item_display_count") is not None else base
@@ -116,6 +121,30 @@ def work_bucket_limits(frozen: dict[str, Any], work_id: str) -> tuple[int, dict[
         or any(g.get("item_display_count") is not None for g in group_sels)
     )
     return overview_limit, group_limits, per_bucket_mode
+
+
+def required_work_content_ids(
+    wsel: dict[str, Any],
+    facts_work: dict[str, Any],
+    chosen_items: list[str],
+    *,
+    work_selected: bool,
+) -> set[str]:
+    """Return conditionally required work content IDs for a work experience under the current choice."""
+    if not work_selected:
+        return set()
+    content_group_ids = {g["id"] for g in (facts_work.get("groups") or []) if g.get("title_kind") == "content"}
+    item_group = {c["id"]: c.get("group_id") for c in (facts_work.get("content") or [])}
+    fixed_gids = {g["id"] for g in (wsel.get("group_selections") or []) if g.get("fixed")}
+    selected_gids = {item_group.get(cid) for cid in chosen_items if item_group.get(cid) in content_group_ids}
+    required: set[str] = set()
+    for cid in wsel.get("fixed_content_ids") or []:
+        gid = item_group.get(cid)
+        if gid not in content_group_ids:
+            required.add(cid)
+        elif gid in fixed_gids or gid in selected_gids:
+            required.add(cid)
+    return required
 
 
 def _valid_work_group_order(parent: dict[str, Any], chosen_ids: list[str], mode: str) -> bool:
@@ -158,7 +187,7 @@ def _valid_work_group_order(parent: dict[str, Any], chosen_ids: list[str], mode:
 
 def _validate_resume(resume: ResumeChoice, frozen: dict[str, Any], *, enforce_fixed: bool = True) -> None:
     errors: list[str] = []
-    facts, parents = fact_index(frozen["candidate_facts"]); selection = frozen["resume_selection"]; limits = frozen["limits"]
+    facts, parents = fact_index(frozen["candidate_facts"]); selection = _active_selection(frozen); limits = frozen["limits"]
     projects = {x["id"]: x for x in selection["projects"]}; works = {x["id"]: x for x in selection["work_experiences"]}
     allowed_projects = set(projects); allowed_skills = set(selection["fixed_skill_ids"] + selection["candidate_skill_ids"])
     allowed_work = {child for x in works.values() for child in x["fixed_content_ids"] + x["candidate_content_ids"]}
@@ -201,19 +230,26 @@ def _validate_resume(resume: ResumeChoice, frozen: dict[str, Any], *, enforce_fi
             ):
                 errors.append("WORK_CONTENT_INVALID")
                 continue
-        if enforce_fixed and not set(source["fixed_content_ids"]) <= set(children):
+        if enforce_fixed and not required_work_content_ids(source, facts.get(parent, {}), children, work_selected=True) <= set(children):
             errors.append("FIXED_WORK_CONTENT_MISSING")
     if enforce_fixed:
         for parent, source in works.items():
-            if source["fixed_content_ids"] and not set(source["fixed_content_ids"]) <= set(resume.work_content_ids.get(parent, [])): errors.append("FIXED_WORK_CONTENT_MISSING")
+            if parent in resume.work_content_ids:
+                chosen = resume.work_content_ids[parent]
+                if not required_work_content_ids(source, facts.get(parent, {}), chosen, work_selected=True) <= set(chosen):
+                    errors.append("FIXED_WORK_CONTENT_MISSING")
             if frozen.get("resume_flow") == "general-v1":
                 if source["fixed"] and parent not in resume.work_content_ids:
                     errors.append("FIXED_WORK_MISSING")
                 if source.get("group_selections") and (source["fixed"] or parent in resume.work_content_ids):
                     chosen = resume.work_content_ids.get(parent, [])
+                    ov_limit, group_limits, per_bucket_mode = work_bucket_limits(frozen, parent)
                     child_group = {item["id"]: item.get("group_id") for item in facts.get(parent, {}).get("content", [])}
-                    if any(gsel.get("fixed") and not any(child_group.get(cid) == gsel["id"] for cid in chosen) for gsel in source["group_selections"]):
-                        errors.append("FIXED_WORK_GROUP_MISSING")
+                    for gsel in source["group_selections"]:
+                        eff_limit = int(group_limits.get(gsel["id"], 0)) if per_bucket_mode else ov_limit
+                        if gsel.get("fixed") and eff_limit > 0 and not any(child_group.get(cid) == gsel["id"] for cid in chosen):
+                            errors.append("FIXED_WORK_GROUP_MISSING")
+                            break
     if frozen.get("resume_flow") == "general-v1":
         work_mode = selection.get("work_subproject_order_mode") or "chronological"
         for section, selections in (("projects", resume.project_content_ids), ("work_experiences", resume.work_content_ids)):
@@ -247,7 +283,7 @@ def _field_errors(exc: ValidationError, part: str) -> list[dict[str, Any]]:
 def _normalize_model_tech_stack(resume: ResumeChoice, frozen: dict[str, Any]) -> ResumeChoice:
     if frozen.get("resume_flow") != "general-v1":
         return resume
-    projects = {item["id"]: item for item in frozen["resume_selection"]["projects"]}
+    projects = {item["id"]: item for item in _active_selection(frozen).get("projects", [])}
     _, parents = fact_index(frozen["candidate_facts"])
     content = {parent: list(children) for parent, children in resume.project_content_ids.items()}
     for parent, children in content.items():
@@ -268,7 +304,7 @@ def _normalize_model_group_order(resume: ResumeChoice, frozen: dict[str, Any]) -
     if frozen.get("resume_flow") != "general-v1":
         return resume
     facts = frozen.get("candidate_facts") or {}
-    selection = frozen.get("resume_selection") or {}
+    selection = _active_selection(frozen)
     order_mode = selection.get("work_subproject_order_mode") or "chronological"
 
     work_content = {wid: list(items) for wid, items in resume.work_content_ids.items()}
@@ -331,6 +367,187 @@ def _normalize_model_group_order(resume: ResumeChoice, frozen: dict[str, Any]) -
 
 
 _SHORT_ID_PATTERN = re.compile(r"^[IMECSPW]\d+(?:-\d+)?$")
+
+
+def _trim_excess_to_limits(resume: ResumeChoice, frozen: dict[str, Any]) -> tuple[ResumeChoice, set[str]]:
+    """Trim valid non-fixed excess items from the tail to respect configured limits without masking contract errors."""
+    selection = _active_selection(frozen)
+    facts = frozen.get("candidate_facts") or {}
+    limits = frozen.get("limits") or {}
+    indexed, parents = fact_index(facts)
+    dropped: set[str] = set()
+
+    # 1. Skills
+    skill_ids = list(resume.skill_ids)
+    fixed_skills = set(selection.get("fixed_skill_ids") or [])
+    allowed_skills = fixed_skills | set(selection.get("candidate_skill_ids") or [])
+    skills_cap = int(limits.get("skills", selection.get("skill_display_count", 0)) or 0)
+    if (
+        len(skill_ids) > skills_cap
+        and not _duplicates(skill_ids)
+        and set(skill_ids) <= allowed_skills
+        and fixed_skills <= set(skill_ids)
+    ):
+        idx = len(skill_ids) - 1
+        while len(skill_ids) > skills_cap and idx >= 0:
+            if skill_ids[idx] not in fixed_skills:
+                dropped.add(skill_ids.pop(idx))
+            idx -= 1
+
+    # 2. Projects list
+    tech_stacks = frozen.get("template_project_tech_stack_ids") or {}
+    project_ids = list(resume.project_ids)
+    project_content_ids = {pid: list(items) for pid, items in resume.project_content_ids.items()}
+    proj_sels = {p["id"]: p for p in (selection.get("projects") or [])}
+    fixed_projs = {pid for pid, p in proj_sels.items() if p.get("fixed")}
+    allowed_projs = set(proj_sels)
+    projs_cap = int(limits.get("projects", selection.get("project_display_count", 0)) or 0)
+    if (
+        len(project_ids) > projs_cap
+        and not _duplicates(project_ids)
+        and set(project_ids) <= allowed_projs
+        and set(project_content_ids) == set(project_ids)
+        and fixed_projs <= set(project_ids)
+    ):
+        idx = len(project_ids) - 1
+        while len(project_ids) > projs_cap and idx >= 0:
+            pid = project_ids[idx]
+            if pid not in fixed_projs and pid in project_content_ids:
+                p_items = project_content_ids[pid]
+                psel = proj_sels[pid]
+                p_stack = set(tech_stacks.get(pid, []))
+                p_req = set(psel.get("fixed_content_ids") or []) | p_stack
+                p_allowed = p_req | set(psel.get("candidate_content_ids") or [])
+                other_project_cids = {
+                    cid
+                    for other_pid, other_items in project_content_ids.items()
+                    if other_pid != pid
+                    for cid in other_items
+                }
+                is_clean_project = (
+                    not _duplicates(p_items)
+                    and all(cid in p_allowed and parents.get(cid) == pid for cid in p_items)
+                    and p_req <= set(p_items)
+                    and not (set(p_items) & other_project_cids)
+                )
+                if is_clean_project:
+                    project_ids.pop(idx)
+                    for cid in project_content_ids.pop(pid, []):
+                        dropped.add(cid)
+            idx -= 1
+
+    # 3. Per-project content items
+    for pid in list(project_content_ids):
+        if pid not in proj_sels or pid not in project_ids:
+            continue
+        items = project_content_ids[pid]
+        psel = proj_sels[pid]
+        stack = set(tech_stacks.get(pid, []))
+        req = set(psel.get("fixed_content_ids") or []) | stack
+        allowed = req | set(psel.get("candidate_content_ids") or [])
+        p_limit = effective_project_item_limit(frozen, pid)
+        if (
+            len(items) > p_limit
+            and not _duplicates(items)
+            and all(cid in allowed and parents.get(cid) == pid for cid in items)
+            and req <= set(items)
+        ):
+            idx = len(items) - 1
+            while len(items) > p_limit and idx >= 0:
+                if items[idx] not in req:
+                    dropped.add(items.pop(idx))
+                idx -= 1
+
+    # 4. Per-work content items
+    work_content_ids = {wid: list(items) for wid, items in resume.work_content_ids.items()}
+    work_sels = {w["id"]: w for w in (selection.get("work_experiences") or [])}
+    facts_works_by_id = {w["id"]: w for w in (facts.get("work_experiences") or [])}
+    for wid in list(work_content_ids):
+        if wid not in work_sels:
+            continue
+        items = work_content_ids[wid]
+        wsel = work_sels[wid]
+        facts_work = facts_works_by_id.get(wid, {"content": [], "groups": []})
+        ov_limit, group_limits, per_bucket_mode = work_bucket_limits(frozen, wid)
+        req = required_work_content_ids(wsel, facts_work, items, work_selected=True)
+        allowed = set(wsel.get("fixed_content_ids") or []) | set(wsel.get("candidate_content_ids") or [])
+        if (
+            _duplicates(items)
+            or not all(cid in indexed and cid in allowed and parents.get(cid) == wid for cid in items)
+            or not (req <= set(items))
+        ):
+            continue
+        fixed_gids = {g["id"] for g in (wsel.get("group_selections") or []) if g.get("fixed")}
+        if not per_bucket_mode:
+            if len(items) > ov_limit:
+                fixed_g_counts: dict[str, int] = {}
+                for cid in items:
+                    gid = indexed[cid].get("group_id")
+                    if gid in fixed_gids:
+                        fixed_g_counts[gid] = fixed_g_counts.get(gid, 0) + 1
+                idx = len(items) - 1
+                while len(items) > ov_limit and idx >= 0:
+                    cid = items[idx]
+                    gid = indexed[cid].get("group_id")
+                    protects_fixed_group = (
+                        ov_limit > 0
+                        and gid in fixed_gids
+                        and fixed_g_counts.get(gid, 0) <= 1
+                    )
+                    if cid not in req and not protects_fixed_group:
+                        items.pop(idx)
+                        dropped.add(cid)
+                        if gid in fixed_gids:
+                            fixed_g_counts[gid] = fixed_g_counts.get(gid, 0) - 1
+                    idx -= 1
+        else:
+            drop_indices: set[int] = set()
+            ov_indices = [
+                i for i, cid in enumerate(items)
+                if not indexed[cid].get("group_id") or indexed[cid].get("group_id") not in group_limits
+            ]
+            ov_count = len(ov_indices)
+            if ov_count > ov_limit:
+                for i in reversed(ov_indices):
+                    if ov_count <= ov_limit:
+                        break
+                    if items[i] not in req:
+                        drop_indices.add(i)
+                        ov_count -= 1
+            for gid, glimit in group_limits.items():
+                g_indices = [i for i, cid in enumerate(items) if indexed[cid].get("group_id") == gid]
+                g_count = len(g_indices)
+                min_keep = 1 if (gid in fixed_gids and glimit > 0) else 0
+                if g_count > glimit:
+                    for i in reversed(g_indices):
+                        if g_count <= glimit or g_count <= min_keep:
+                            break
+                        if items[i] not in req:
+                            drop_indices.add(i)
+                            g_count -= 1
+            if drop_indices:
+                kept: list[str] = []
+                for i, cid in enumerate(items):
+                    if i in drop_indices:
+                        dropped.add(cid)
+                    else:
+                        kept.append(cid)
+                work_content_ids[wid] = kept
+
+    if not dropped:
+        return resume, dropped
+    return (
+        resume.model_copy(
+            update={
+                "project_ids": project_ids,
+                "project_content_ids": project_content_ids,
+                "skill_ids": skill_ids,
+                "work_content_ids": work_content_ids,
+            },
+            deep=True,
+        ),
+        dropped,
+    )
 
 
 def _short_for(uid: str, uuid_to_short: dict[str, str]) -> str:
@@ -434,8 +651,9 @@ def validate_resume_only(
 
     choice = _normalize_model_tech_stack(choice, frozen)
     choice = _normalize_model_group_order(choice, frozen)
+    choice, dropped_ids = _trim_excess_to_limits(choice, frozen)
     facts = frozen["candidate_facts"]
-    selection = frozen["resume_selection"]
+    selection = _active_selection(frozen)
     limits = frozen["limits"]
     indexed, parents = fact_index(facts)
     messages: list[str] = []
@@ -488,6 +706,7 @@ def validate_resume_only(
             messages.append(f"项目 {ps} 共选 {len(items)} 条，超过上限 {p_limit} 条。")
 
     work_sels = {w["id"]: w for w in selection.get("work_experiences") or []}
+    facts_works_by_id = {w["id"]: w for w in (facts.get("work_experiences") or [])}
     fixed_works = [w for w in selection.get("work_experiences") or [] if w.get("fixed")]
     for fw in fixed_works:
         if fw["id"] not in choice.work_content_ids:
@@ -500,9 +719,10 @@ def validate_resume_only(
             messages.append(f"工作经历 {ws} 不在可选范围内。")
             continue
         wsel = work_sels[wid]
+        facts_work = facts_works_by_id.get(wid, {"content": [], "groups": []})
         ov_limit, group_limits, per_bucket_mode = work_bucket_limits(frozen, wid)
-        req = set(wsel.get("fixed_content_ids") or [])
-        allowed = req | set(wsel.get("candidate_content_ids") or [])
+        req = required_work_content_ids(wsel, facts_work, items, work_selected=True)
+        allowed = set(wsel.get("fixed_content_ids") or []) | set(wsel.get("candidate_content_ids") or [])
         if _duplicates(items):
             messages.append(f"工作经历 {ws} 存在重复条目，请去重。")
         wrong = [_short_for(cid, uuid_to_short) for cid in items if cid not in allowed or parents.get(cid) != wid]
@@ -533,7 +753,6 @@ def validate_resume_only(
                     if not any(indexed[cid].get("group_id") == gsel["id"] for cid in valid_items):
                         messages.append(f"工作经历 {ws} 存在固定必选子项目未选任何要点，请至少选择 1 条。")
         if order_mode == "relevance":
-            facts_work = next((w for w in facts.get("work_experiences") or [] if w["id"] == wid), {"content": [], "groups": []})
             if not _valid_work_group_order(facts_work, valid_items, order_mode):
                 messages.append(f"工作经历 {ws} 的概览/子项目条目未保持连续聚集或违反排序模式 {order_mode}。")
 
@@ -552,9 +771,10 @@ def validate_resume_only(
                 psel = proj_sels.get(pid) or {}
                 fixed_all.update(psel.get("fixed_content_ids") or [])
                 fixed_all.update(frozen.get("template_project_tech_stack_ids", {}).get(pid, []))
-            for wid in choice.work_content_ids:
+            for wid, items in choice.work_content_ids.items():
                 wsel = work_sels.get(wid) or {}
-                fixed_all.update(wsel.get("fixed_content_ids") or [])
+                facts_work = facts_works_by_id.get(wid, {"content": [], "groups": []})
+                fixed_all.update(required_work_content_ids(wsel, facts_work, items, work_selected=True))
             selected_leaves = [
                 *choice.skill_ids,
                 *(cid for items in choice.project_content_ids.values() for cid in items),
@@ -569,6 +789,8 @@ def validate_resume_only(
             for tname in ("high", "medium", "low"):
                 for raw_id in raw_tiers[tname]:
                     uid = _resolve_id(raw_id)
+                    if uid in dropped_ids:
+                        continue
                     tier_uuids[tname].append(uid)
                     seen_tier_items.append(uid)
                     if uid not in expected_set:

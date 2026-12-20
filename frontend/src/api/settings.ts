@@ -63,6 +63,17 @@ export interface ChromeCdpTestResult {
 
 export type ActivityLevel = 'normal' | 'warning' | 'danger'
 
+export interface RiskCooldownStatus {
+  active: boolean
+  remaining_seconds: number
+  remaining_minutes: number
+  module: string
+  reason_code: string
+  triggered_at: string
+  expires_at: string
+  message: string
+}
+
 export interface BossDailyActivity {
   date: string
   list_used: number
@@ -75,6 +86,7 @@ export interface BossDailyActivity {
   sent_today: number
   sent_limit: number
   sent_level: ActivityLevel
+  risk_cooldown?: RiskCooldownStatus
 }
 
 export interface SendWindow {
@@ -196,6 +208,15 @@ export const testChromeCdp = (cdp_url?: string) =>
 
 export const getBossDailyActivity = () =>
   api<BossDailyActivity>('/api/settings/boss-activity/today')
+
+export const getRiskCooldown = () =>
+  api<RiskCooldownStatus>('/api/settings/risk-cooldown')
+
+export const clearRiskCooldown = () =>
+  api<RiskCooldownStatus>('/api/settings/risk-cooldown/clear', {
+    method: 'POST',
+    body: '{}',
+  })
 
 export const getSendingPolicy = () =>
   api<SendingPolicyResponse>('/api/settings/sending-policy')

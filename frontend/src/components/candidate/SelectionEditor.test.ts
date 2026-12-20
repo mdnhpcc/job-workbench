@@ -176,6 +176,12 @@ describe('confirmed candidate and fixed choices', () => {
     expect(source).toContain('严格按时间倒序')
     expect(source).toContain('按岗位相关性重排')
     expect(source).toContain('本地预计篇幅')
+    expect(source).toContain('固定项目/子项目保底条数')
+    expect(source).toContain('fixed_min_items')
+    expect(source).toContain('纳入候选')
+    expect(source).toContain('已停用')
+    expect(source).toContain('已暂停纳入简历，内部固定/候选勾选与条数上限已保留，重新勾选即可一键恢复')
+    expect(source).toContain('保留的内部固定要点仅在本项入选时必带，不匹配或超页时整段不出现')
   })
 
   it('places display_counts_confirmed at the bottom of SelectionEditor directly above 保存简历选择', () => {

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import re
 from urllib.parse import urlencode
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -51,11 +52,43 @@ def normalize(value: str) -> str:
 _ELLIPSIS_SUFFIX_RE = re.compile(r"(?:\.{3}|…)$")
 _HEADER_SEGMENT_SPLIT_RE = re.compile(r"[\r\n|·•：:\t]+")
 _ELLIPSIS_SPAN_RE = re.compile(r"([^\r\n|·•：:\t]+?(?:\.{3}|…))")
+_ANONYMOUS_COMPANY_RE = re.compile(
+    r"某.{0,12}(?:公司|企业|机构|集团|厂商|大厂|平台|银行|证券|科技|软件|互联网|电商|游戏|金融|医疗|教育|物流|制造|汽车|芯片|人工智能|AI|工作室|研究院|外企|国企|央企|上市公司).*",
+    re.IGNORECASE,
+)
+_ANONYMOUS_COMPANY_EXACT_RE = re.compile(r"(?:保密|匿名)(?:公司|企业|机构)")
+_HR_ACTIVE_TOKEN = (
+    r"(?:在线|刚刚活跃|今日活跃|今天活跃|本周活跃|本月活跃|半年前活跃|数月前活跃|一年前活跃|"
+    r"[0-9一二两三四五六七八九十]+(?:日|天|周|个?月|年)(?:内|前)活跃)"
+)
+_HR_ACTIVE_SEP_SUFFIX_RE = re.compile(rf"\s*[·•|\-—]\s*{_HR_ACTIVE_TOKEN}.*$")
+_HR_ACTIVE_TAIL_RE = re.compile(rf"\s*{_HR_ACTIVE_TOKEN}\s*$")
 
 
-def _truncated_title_matches(company: str, title: str, observed: dict[str, Any]) -> bool:
-    if not company or not title:
+def is_anonymous_company_placeholder(company: str) -> bool:
+    text = re.sub(r"\s+", "", company or "").strip()
+    if not text:
         return False
+    if _ANONYMOUS_COMPANY_RE.fullmatch(text):
+        return True
+    if _ANONYMOUS_COMPANY_EXACT_RE.fullmatch(text):
+        return True
+    return "招聘方已隐藏公司名" in text or "该公司已隐藏名称" in text
+
+
+def _clean_hr_name(value: str) -> str:
+    text = _ZERO_WIDTH_RE.sub("", value or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    while text:
+        updated = _HR_ACTIVE_SEP_SUFFIX_RE.sub("", text).strip()
+        updated = _HR_ACTIVE_TAIL_RE.sub("", updated).strip()
+        if updated == text:
+            break
+        text = updated
+    return text
+
+
+def _iter_ellipsis_prefixes(observed: dict[str, Any]) -> Iterator[str]:
     for key, raw in observed.items():
         if key == "url" or not isinstance(raw, str) or ("..." not in raw and "…" not in raw):
             continue
@@ -69,29 +102,84 @@ def _truncated_title_matches(company: str, title: str, observed: dict[str, Any])
                 token = cand.strip()
                 if not _ELLIPSIS_SUFFIX_RE.search(token):
                     continue
-                norm_prefix = normalize(_ELLIPSIS_SUFFIX_RE.sub("", token))
-                if len(norm_prefix) >= 4 and title.startswith(norm_prefix):
-                    return True
-                if norm_prefix.startswith(company):
-                    after_company = norm_prefix[len(company):]
-                    if len(after_company) >= 4 and title.startswith(after_company):
-                        return True
+                yield normalize(_ELLIPSIS_SUFFIX_RE.sub("", token))
+
+
+def _truncated_title_only_matches(title: str, observed: dict[str, Any]) -> bool:
+    if not title:
+        return False
+    for norm_prefix in _iter_ellipsis_prefixes(observed):
+        if len(norm_prefix) >= 4 and title.startswith(norm_prefix):
+            return True
+    return False
+
+
+def _truncated_title_matches(company: str, title: str, observed: dict[str, Any]) -> bool:
+    if not company or not title:
+        return False
+    for norm_prefix in _iter_ellipsis_prefixes(observed):
+        if len(norm_prefix) >= 4 and title.startswith(norm_prefix):
+            return True
+        if norm_prefix.startswith(company):
+            after_company = norm_prefix[len(company):]
+            if len(after_company) >= 4 and title.startswith(after_company):
+                return True
     return False
 
 
 def target_matches(expected: dict[str, Any], observed: dict[str, Any]) -> bool:
-    job_id = normalize(str(expected["job_ref"]))
-    company = normalize(str(expected["company"]))
-    title = normalize(str(expected["title"]))
-    text = normalize(" ".join(str(value) for value in observed.values() if value is not None))
+    parts: list[str] = []
+    for value in observed.values():
+        if isinstance(value, str):
+            if value.strip():
+                parts.append(value)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                if isinstance(item, str) and item.strip():
+                    parts.append(item)
+        elif value is not None:
+            item_text = str(value).strip()
+            if item_text:
+                parts.append(item_text)
+    text = normalize(" ".join(parts))
+
+    # Rule 1: authoritative job ID match
+    job_id = normalize(str(expected.get("job_ref") or ""))
     if job_id and job_id in text:
         return True
+
+    # Rule 2: standard company + title match
+    raw_company = str(expected.get("company") or "")
+    company = normalize(raw_company)
+    title = normalize(str(expected.get("title") or ""))
     if company and title and company in text:
         if title in text:
             return True
         if _truncated_title_matches(company, title, observed):
             return True
-    return False
+
+    # Rule 3: anonymous company controlled fallback (title + detail HR name)
+    if not is_anonymous_company_placeholder(raw_company):
+        return False
+    if not title or not (title in text or _truncated_title_only_matches(title, observed)):
+        return False
+    expected_hr = normalize(_clean_hr_name(str(expected.get("detail_hr_name") or expected.get("hr_name") or "")))
+    if len(expected_hr) < 2:
+        return False
+
+    explicit_hrs = [
+        normalize(_clean_hr_name(raw_hr))
+        for k in ("hrName", "bossName", "hr_name")
+        if isinstance((raw_hr := observed.get(k)), str) and normalize(_clean_hr_name(raw_hr))
+    ]
+    if explicit_hrs:
+        return any(
+            len(obs_hr) >= 2 and (expected_hr == obs_hr or expected_hr in obs_hr or obs_hr in expected_hr)
+            for obs_hr in explicit_hrs
+        )
+
+    obs_body = normalize(str(observed.get("text") or ""))
+    return bool(obs_body and expected_hr in obs_body)
 
 
 def message_matches(expected: str, observed: str, *, own: bool, failed: bool, sending: bool) -> bool:

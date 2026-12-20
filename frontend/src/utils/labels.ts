@@ -91,6 +91,7 @@ export const PREFILTER_REASON_LABELS: Record<string, string> = {
   salary_rejected: '薪资不符合',
   headhunter_rejected: '猎头/代招',
   daily_or_hourly_rejected: '日结/时薪',
+  inactive_hr_rejected: '长期不活跃（僵尸岗）',
   kept_unknown_or_eligible: '通过初筛',
 }
 
@@ -225,6 +226,8 @@ export const MATERIAL_ERROR_LABELS: Record<string, string> = {
 
 export const SEND_ERROR_LABELS: Record<string, string> = {
   JOB_CLOSED: '岗位已停招/下架，已自动关闭',
+  HR_ALREADY_CONTACTED_OTHER_JOB:
+    '已与该 HR 沟通其他岗位，切换职位会通知对方，为避免重复打扰已自动跳过（如需沟通此新岗位，请前往 BOSS 手动确认）',
   PRESET_GREETING_POPUP_BLOCKED:
     '检测到 BOSS 默认自动打招呼弹窗，已暂停整批。请先在 BOSS 账号设置中关闭“自动/预设打招呼”后再继续',
   OUTSIDE_SEND_WINDOW: '当前不在允许发送时段内，已暂停执行',
@@ -264,6 +267,7 @@ export const SEND_ERROR_LABELS: Record<string, string> = {
   rate_limit: '检测到平台频率限制或当日沟通上限，已暂停批次',
   login_required: 'BOSS 登录态失效，请重新登录后再继续',
   account_abnormal: '检测到账号异常或受限提示，已暂停批次',
+  RISK_COOLDOWN_ACTIVE: '账号风控冷却中，已暂停发送，请等待冷却结束或确认安全后手动解除',
 }
 
 export const SEND_NOTICE_LABELS: Record<string, string> = {
@@ -404,6 +408,10 @@ const COLLECTION_STOP_REASONS: Record<string, string> = {
   process_restarted: '服务重启导致任务中断，可点击「继续原任务」接着采集',
   consecutive_detail_timeouts: '连续 3 个岗位详情页加载超时，已安全中断（可点击「继续原任务」接着采集）',
   detail_navigate_timeout: '岗位详情页加载超时，已跳过该岗位',
+  detail_runtime_exception: '岗位详情页脚本读取异常，已跳过该岗位',
+  consecutive_detail_runtime_errors: '连续 3 个岗位详情页脚本异常，已安全中断（可点击「继续原任务」接着采集）',
+  boss_search_empty_shell: 'BOSS 搜索页返回空壳页面（可能触发静默限流或页面未渲染），已安全暂停，请稍后重试',
+  RISK_COOLDOWN_ACTIVE: '账号风控冷却中，已暂停发起新的采集任务',
   LEGACY_SEARCH_REQUIRES_NEW_TASK: '旧版搜索条件不兼容，请创建新任务',
   safety_captcha: '检测到明确安全验证，采集已停止；请在浏览器中人工处理',
   safety_verification_unconfirmed: '检测到无法确认的安全相关页面请求，已阻断并停止；尚未证实浏览器显示验证码',
@@ -558,6 +566,44 @@ export function sendNoticeLabel(code?: string | null): string {
   return Object.prototype.hasOwnProperty.call(SEND_NOTICE_LABELS, clean)
     ? SEND_NOTICE_LABELS[clean]
     : ''
+}
+
+export const RISK_COOLDOWN_MODULE_LABELS: Record<string, string> = {
+  collection: '岗位采集',
+  sending: '投递发送',
+  monitoring: '回复监测',
+}
+
+export const RISK_COOLDOWN_REASON_LABELS: Record<string, string> = {
+  captcha: '验证码/安全验证',
+  safety_captcha: '验证码/安全验证',
+  verification_unconfirmed: '待确认安全验证',
+  safety_verification_unconfirmed: '待确认安全验证',
+  rate_limit: '频率限制',
+  safety_rate_limit: '频率限制',
+  login_required: '登录失效',
+  safety_login_required: '登录失效',
+  account_abnormal: '账号异常',
+  safety_account_abnormal: '账号异常',
+  daily_limit: '当日上限',
+  safety_daily_limit: '当日上限',
+  PRESET_GREETING_POPUP_BLOCKED: '自动打招呼弹窗',
+}
+
+export function riskCooldownModuleLabel(module?: string | null): string {
+  const clean = (module ?? '').trim()
+  if (!clean) return 'BOSS 交互'
+  return Object.prototype.hasOwnProperty.call(RISK_COOLDOWN_MODULE_LABELS, clean)
+    ? RISK_COOLDOWN_MODULE_LABELS[clean]
+    : clean
+}
+
+export function riskCooldownReasonLabel(reason?: string | null): string {
+  const clean = (reason ?? '').trim()
+  if (!clean) return '风控安全信号'
+  return Object.prototype.hasOwnProperty.call(RISK_COOLDOWN_REASON_LABELS, clean)
+    ? RISK_COOLDOWN_REASON_LABELS[clean]
+    : clean
 }
 
 export function sendStepStatusLabel(status?: string | null, taskStatus?: string | null): string {

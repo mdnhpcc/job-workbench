@@ -434,6 +434,7 @@ def test_auto_tighten_triggers_on_borderline_over_target_and_keeps_heavy_over_ta
     sel_h.work_experiences[0].fixed_content_ids = [*sel_h.work_experiences[0].fixed_content_ids, *sel_h.work_experiences[0].candidate_content_ids]
     sel_h.work_experiences[0].candidate_content_ids = []
     sel_h.work_experiences[0].item_display_count = 1
+    sel_h.work_experiences[0].group_selections[0].fixed = True
     sel_h.work_experiences[0].group_selections[0].item_display_count = 2
     sel_h.work_experiences[0].group_selections[1].fixed = True
     sel_h.work_experiences[0].group_selections[1].item_display_count = 2
@@ -500,3 +501,36 @@ def test_selection_after_fact_edit_preserves_target_pages_order_mode_and_group_s
     assert set(gs_map) == {"g_newer", "g_brand_new"}
     assert gs_map["g_newer"].fixed is True and gs_map["g_newer"].item_display_count == 3
     assert gs_map["g_brand_new"].fixed is False
+
+
+def test_fixed_min_items_defaults_to_3_excludes_none_and_preserves_zero():
+    from backend.profiles.schemas import effective_fixed_min_items
+
+    legacy = {
+        "projects": [],
+        "fixed_skill_ids": [],
+        "candidate_skill_ids": [],
+        "work_experiences": [],
+        "project_display_count": 0,
+        "project_item_display_count": 0,
+        "skill_display_count": 0,
+        "work_item_display_count": 0,
+        "display_counts_confirmed": True,
+    }
+    parsed = ResumeSelection.model_validate(legacy)
+    assert parsed.fixed_min_items is None
+    assert "fixed_min_items" not in parsed.model_dump(mode="json")
+    assert payload_hash(parsed) == payload_hash(legacy)
+    assert effective_fixed_min_items(parsed) == 3
+    assert effective_fixed_min_items(legacy) == 3
+    assert effective_fixed_min_items(None) == 3
+
+    zero_sel = ResumeSelection.model_validate({**legacy, "fixed_min_items": 0})
+    assert zero_sel.fixed_min_items == 0
+    assert zero_sel.model_dump(mode="json")["fixed_min_items"] == 0
+    assert effective_fixed_min_items(zero_sel) == 0
+    assert effective_fixed_min_items({"fixed_min_items": 0}) == 0
+
+    custom_sel = ResumeSelection.model_validate({**legacy, "fixed_min_items": 5})
+    assert custom_sel.model_dump(mode="json")["fixed_min_items"] == 5
+    assert effective_fixed_min_items(custom_sel) == 5

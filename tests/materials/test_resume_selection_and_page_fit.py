@@ -21,7 +21,14 @@ from backend.local_security import ApiProblem, LocalSecurity, LocalSecurityMiddl
 from backend.materials.contract import ContractError, validate_resume_only
 from backend.materials.generator import DeepSeekMaterialAdapter, FixtureMaterialAdapter, MaterialInvocation
 from backend.materials.input_builder import build_resume_model_payload, build_resume_user_message
-from backend.materials.page_fit import MILD_COMPACT_PRESET, estimate_resume_page_bounds
+from backend.materials.page_fit import (
+    MILD_COMPACT_PRESET,
+    TIGHTENING_LADDER,
+    estimate_resume_page_bounds,
+    next_prunable_action,
+    prune_choice_once,
+    run_page_fit,
+)
 from backend.materials.prompts import (
     OUTPUT_SCHEMA_VERSION,
     PROMPT_READABLE_VERSION,
@@ -426,9 +433,9 @@ def test_zero_token_page_fit_progressive_pruning_locks_parent_cleanup_and_teleme
 
         @staticmethod
         def _count_pages(content, layout):
-            # Count total rendered blocks/items; fit into 1 page once total bullets + headings <= 11 items under compact preset.
+            # Count total rendered blocks/items; fit into 1 page once total bullets + headings <= 10 items under floor layout.
             bullets = len(content["skills"]) + sum(len(p["content"]) for p in content["projects"]) + sum(len(w["content"]) for w in content["work_experiences"])
-            if layout == MILD_COMPACT_PRESET:
+            if layout == TIGHTENING_LADDER[-1]:
                 return 1 if bullets <= 10 else 2
             return 2
 
@@ -467,11 +474,12 @@ def test_zero_token_page_fit_progressive_pruning_locks_parent_cleanup_and_teleme
     res = done["resume_versions"][-1]
     pf = res["artifact"]["page_fit"]
     assert pf["status"] == "auto_tightened" and pf["actual_pages"] == 1
-    assert pf["applied_layout"] == MILD_COMPACT_PRESET
+    assert pf["applied_layout"] == TIGHTENING_LADDER[-1]
     assert pf["trimmed_count"] >= 5 and len(pf["pruned_items"]) == pf["trimmed_count"]
     pruned_shorts = [item["short_id"] for item in pf["pruned_items"]]
-    # Low tail is pruned before medium/high; high items & fixed items remain 100% locked!
-    assert "W2-2" in pruned_shorts and "P2-3" in pruned_shorts
+    # Low tail is pruned before medium/high; dropping P2-3 leaves < 2 items so candidate P2 whole-block drops!
+    assert "W2-2" in pruned_shorts and "P2" in pruned_shorts and "g_sub" in pruned_shorts
+    assert "p_2" not in [p["id"] for p in res["content"]["projects"]]
     assert "S2" not in pruned_shorts and "P1-3" not in pruned_shorts and "W1-4" not in pruned_shorts
     assert "S1" not in pruned_shorts and "P1-1" not in pruned_shorts and "W1-3" not in pruned_shorts
     # Non-fixed P2 once all non-stack items pruned must NOT leave orphan empty P2 or tech-stack-only P2!
@@ -742,3 +750,364 @@ def test_fixed_work_subproject_with_candidate_only_bullets_preserved(short_tmp):
     assert len([cid for cid in remaining_w1 if cid in {"w1_m1", "w1_m2"}]) == 1
     assert "w1_s1" not in remaining_w1
     assert artifact["page_fit"]["pruned_items"]
+
+
+def test_role_labels_prompt_4_tiers_and_fixed_min_items_zero(tmp_path):
+    facts = _sample_facts()
+    sel = ResumeSelection.model_validate({
+        **_selection_fitting_or_exceeding(facts, target_pages="1", fixed_all=False).model_dump(),
+        "fixed_min_items": 0,
+        "projects": [
+            {"id": "p_1", "fixed": True, "fixed_content_ids": ["p1_stack", "p1_1"], "candidate_content_ids": ["p1_2", "p1_3"], "item_display_count": 4},
+            {"id": "p_2", "fixed": False, "fixed_content_ids": ["p2_stack", "p2_1"], "candidate_content_ids": ["p2_2"], "item_display_count": 3},
+        ],
+        "work_experiences": [
+            {
+                "id": "w_1",
+                "fixed": True,
+                "fixed_content_ids": ["w1_ov1", "w1_s1"],
+                "candidate_content_ids": ["w1_ov2", "w1_m1", "w1_m2", "w1_s2"],
+                "item_display_count": 2,
+                "group_selections": [
+                    {"id": "g_main", "fixed": False, "item_display_count": 2},
+                    {"id": "g_sub", "fixed": False, "item_display_count": 2},
+                ],
+            },
+            {
+                "id": "w_2",
+                "fixed": False,
+                "fixed_content_ids": ["w2_1"],
+                "candidate_content_ids": ["w2_2"],
+                "item_display_count": 2,
+            },
+        ],
+    })
+    _, _, row = _setup_workspace(tmp_path, facts, sel)
+    frozen = row["frozen_input"]
+    payload, _ = build_resume_model_payload(frozen, current_year_month="2026-12")
+    pref_keys = list(payload["preferences"])
+    assert pref_keys[-1] == "current_year_month"
+    assert pref_keys.index("fixed_min_items") < pref_keys.index("current_year_month")
+    assert pref_keys.index("candidate_entry_min_items") < pref_keys.index("current_year_month")
+    assert payload["preferences"]["fixed_min_items"] == 0
+    assert payload["preferences"]["candidate_entry_min_items"] == 2
+
+    p2 = next(p for p in payload["candidate_facts"]["projects"] if p["id"] == "P2")
+    assert p2["role"] == "候选"
+    assert next(i for i in p2["items"] if i["id"] == "P2-2")["role"] == "入选该项时必带"
+
+    w1 = next(w for w in payload["candidate_facts"]["work_experiences"] if w["id"] == "W1")
+    assert next(i for i in w1["items"] if i["text"].startswith("实现多格式PDF解析"))["role"] == "入选该项时必带"
+    w2 = next(w for w in payload["candidate_facts"]["work_experiences"] if w["id"] == "W2")
+    assert w2["role"] == "候选"
+    assert next(i for i in w2["items"] if i["id"] == "W2-1")["role"] == "入选该项时必带"
+
+    sys_prompt = build_resume_system_prompt_for_payload(payload)
+    assert "入选该项时必带" in sys_prompt
+    assert "4 档 JD 相关性准入规则" in sys_prompt
+    assert "保留所有与岗位相关或能体现通用实力的有价值候选项" not in sys_prompt
+    assert "保底条数为 0（不限制）" in sys_prompt
+    assert "low → medium → high" in sys_prompt
+
+    # Conditional-fixed bullets on candidate project/company/subproject must NOT inflate min_pages
+    bounds = estimate_resume_page_bounds(frozen)
+    frozen_clean = deepcopy(frozen)
+    frozen_clean["resume_selection"]["projects"][1]["fixed_content_ids"] = []
+    frozen_clean["resume_selection"]["work_experiences"][0]["fixed_content_ids"] = ["w1_ov1"]
+    frozen_clean["resume_selection"]["work_experiences"][1]["fixed_content_ids"] = []
+    assert bounds["min_pages"] == estimate_resume_page_bounds(frozen_clean)["min_pages"]
+    assert bounds["has_non_fixed_candidates"] is True
+
+
+def test_ladder_margin_stop_high_tier_block_drop_and_session_reuse(short_tmp):
+    from backend.materials.contract import ResumeChoice
+    from backend.materials.materializer import materialize_resume
+    from backend.materials.project_order import normalize_project_order
+
+    facts = _sample_facts()
+    sel = ResumeSelection.model_validate({
+        **_selection_fitting_or_exceeding(facts, target_pages="1", fixed_all=False).model_dump(),
+        "projects": [
+            {"id": "p_1", "fixed": True, "fixed_content_ids": ["p1_stack", "p1_1"], "candidate_content_ids": ["p1_2", "p1_3"], "item_display_count": 4},
+            {"id": "p_2", "fixed": False, "fixed_content_ids": ["p2_stack", "p2_1"], "candidate_content_ids": ["p2_2"], "item_display_count": 3},
+        ],
+        "work_experiences": [
+            {
+                "id": "w_1",
+                "fixed": True,
+                "fixed_content_ids": [],
+                "candidate_content_ids": ["w1_m1", "w1_m2"],
+                "item_display_count": 0,
+                "group_selections": [
+                    {"id": "g_main", "fixed": False, "item_display_count": 2},
+                ],
+            },
+        ],
+        "fixed_skill_ids": ["sk_1"],
+        "candidate_skill_ids": [],
+        "skill_display_count": 1,
+    })
+    _, _, row = _setup_workspace(short_tmp / "lad", facts, sel)
+    frozen = row["frozen_input"]
+    _, id_maps = build_resume_model_payload(frozen)
+
+    choice = ResumeChoice(
+        project_ids=["p_1", "p_2"],
+        project_content_ids={"p_1": ["p1_stack", "p1_1"], "p_2": ["p2_stack", "p2_1", "p2_2"]},
+        skill_ids=["sk_1"],
+        work_content_ids={"w_1": ["w1_m1", "w1_m2"]},
+    )
+    content = normalize_project_order(materialize_resume(frozen, choice), frozen)
+
+    # 1) Stops at margin-only step (12.0 / 1.42 / 8) with 0 deletions and reuses single session!
+    class MarginOnlySessionRenderer:
+        def __init__(self, root: Path):
+            self.root = root
+            self.root.mkdir(parents=True, exist_ok=True)
+            self.session_opens = 0
+            self.probes = 0
+
+        def render(self, request_id, version_id, c, layout):
+            d = self.root / request_id / version_id
+            d.mkdir(parents=True, exist_ok=True)
+            pages = 1 if layout.get("page_margin_mm", 11) <= 8 else 2
+            return {
+                "html": {"path": str(d / "resume.html"), "bytes": 1, "sha256": "0" * 64},
+                "pdf": {"path": str(d / "resume.pdf"), "bytes": 1, "sha256": "0" * 64, "page_count": pages, "last_page_fill_ratio": 0.9},
+                "pages": [{"page": 1, "path": str(d / "page-1.png"), "bytes": 1, "sha256": "0" * 64}],
+            }
+
+        def measure_session(self, request_id):
+            outer = self
+
+            class _Sess:
+                def __enter__(self):
+                    outer.session_opens += 1
+                    return self
+
+                def measure(self, c, layout):
+                    outer.probes += 1
+                    return (1 if layout.get("page_margin_mm", 11) <= 8 else 2), 0.9
+
+                def __exit__(self, *args):
+                    return None
+
+            return _Sess()
+
+    r_margin = MarginOnlySessionRenderer(short_tmp / "m_root")
+    _, _, art_margin = run_page_fit(
+        r_margin, "req_m", "res_m", content, choice, frozen,
+        {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11},
+        priority_tiers={"high": ["p2_2", "w1_m1", "w1_m2"], "medium": [], "low": []},
+        short_label=id_maps["short_label"],
+    )
+    assert r_margin.session_opens == 1 and r_margin.probes == 1
+    assert art_margin["page_fit"]["applied_layout"] == TIGHTENING_LADDER[0]
+    assert art_margin["page_fit"]["trimmed_count"] == 0
+    assert art_margin["page_fit"]["auto_tightened"] is True
+
+    # 2) At floor layout, high-tier pruning triggers whole-block drop of candidate p_2 and candidate subproject g_main under fixed w_1 (keeping w_1: [])!
+    class FloorDropRenderer:
+        def __init__(self, root: Path):
+            self.root = root
+            self.root.mkdir(parents=True, exist_ok=True)
+            self.session_opens = 0
+
+        @staticmethod
+        def _pages(c):
+            has_p2 = any(p["id"] == "p_2" for p in c["projects"])
+            has_w1_items = bool(c["work_experiences"][0]["content"])
+            return 2 if (has_p2 or has_w1_items) else 1
+
+        def render(self, request_id, version_id, c, layout):
+            d = self.root / request_id / version_id
+            d.mkdir(parents=True, exist_ok=True)
+            return {
+                "html": {"path": str(d / "resume.html"), "bytes": 1, "sha256": "0" * 64},
+                "pdf": {"path": str(d / "resume.pdf"), "bytes": 1, "sha256": "0" * 64, "page_count": self._pages(c), "last_page_fill_ratio": 0.75},
+                "pages": [{"page": 1, "path": str(d / "page-1.png"), "bytes": 1, "sha256": "0" * 64}],
+            }
+
+        def measure_session(self, request_id):
+            outer = self
+
+            class _Sess:
+                def __enter__(self):
+                    outer.session_opens += 1
+                    return self
+
+                def measure(self, c, layout):
+                    return outer._pages(c), 0.75
+
+                def __exit__(self, *args):
+                    return None
+
+            return _Sess()
+
+    r_drop = FloorDropRenderer(short_tmp / "d_root")
+    _, dropped_content, art_drop = run_page_fit(
+        r_drop, "req_d", "res_d", content, choice, frozen,
+        {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11},
+        priority_tiers={"high": ["p2_2", "w1_m1", "w1_m2"], "medium": [], "low": []},
+        short_label=id_maps["short_label"],
+    )
+    assert r_drop.session_opens == 1
+    assert art_drop["page_fit"]["actual_pages"] == 1
+    assert [p["id"] for p in dropped_content["projects"]] == ["p_1"]
+    assert dropped_content["work_experiences"][0]["id"] == "w_1"
+    assert dropped_content["work_experiences"][0]["content"] == []
+    assert any("整段移出候选项目" in item["text"] for item in art_drop["page_fit"]["pruned_items"])
+    assert any("整段移出候选子项目" in item["text"] for item in art_drop["page_fit"]["pruned_items"])
+
+
+def test_source_order_whole_block_removal_and_post_apply_zero_token_undo_after_cleanup(short_tmp, monkeypatch):
+    import hashlib
+    from backend.materials.materializer import content_choice
+    from backend.materials.repository import MaterialIntegrityError
+
+    facts = _sample_facts()
+    sel = _selection_fitting_or_exceeding(facts, target_pages="auto", fixed_all=False)
+    _, repo, row = _setup_workspace(short_tmp, facts, sel)
+    mat_root = short_tmp / "materials"
+
+    class FakeRenderer:
+        def __init__(self, root: Path):
+            self.root = root
+
+        def render(self, request_id, resume_id, c, layout):
+            d = self.root / request_id / resume_id
+            d.mkdir(parents=True, exist_ok=True)
+            hb = canonical_json(c).encode()
+            pb = b"%PDF-1.4\n"
+            png = b"\x89PNG\r\n\x1a\n"
+            (d / "resume.html").write_bytes(hb)
+            (d / "resume.pdf").write_bytes(pb)
+            (d / "page-1.png").write_bytes(png)
+            return {
+                "html": {"path": str(d / "resume.html"), "bytes": len(hb), "sha256": hashlib.sha256(hb).hexdigest()},
+                "pdf": {"path": str(d / "resume.pdf"), "bytes": len(pb), "sha256": hashlib.sha256(pb).hexdigest(), "page_count": 1, "a4_points": [595.28, 841.89]},
+                "pages": [{"page": 1, "path": str(d / "page-1.png"), "bytes": len(png), "sha256": hashlib.sha256(png).hexdigest()}],
+            }
+
+    service = MaterialService(repo, FakeRenderer(mat_root), FixtureMaterialAdapter(), mode="production")
+    monkeypatch.setattr(service, "start", lambda: None)
+
+    # Generate v1 (origin)
+    service._execute(repo.claim_next())
+    v1 = repo.request(row["id"])["resume_versions"][-1]
+    origin_order = content_choice(v1["content"]).model_dump()
+
+    # v2: remove entire project p_2 and entire work w_2
+    order_v2 = deepcopy(origin_order)
+    order_v2["project_ids"] = ["p_1"]
+    order_v2["project_content_ids"] = {"p_1": order_v2["project_content_ids"]["p_1"]}
+    order_v2["work_content_ids"] = {"w_1": order_v2["work_content_ids"]["w_1"]}
+    req_v2 = service.source_order(v1["id"], v1["id"], order_v2)
+    service._execute(repo.claim_next())
+    v2 = repo.request(req_v2["id"])["resume_versions"][-1]
+    assert [p["id"] for p in v2["content"]["projects"]] == ["p_1"]
+    assert [w["id"] for w in v2["content"]["work_experiences"]] == ["w_1"]
+
+    # Arbitrary unselected ID must STILL be rejected with SELECTED_SET_CHANGED
+    bad_order = deepcopy(order_v2)
+    bad_order["skill_ids"].append("sk_nonexistent")
+    with pytest.raises(MaterialIntegrityError, match="SELECTED_SET_CHANGED"):
+        service.source_order(v2["id"], v2["id"], bad_order)
+
+    # v3: remove all remaining bullets from fixed w_1 (keeping [])
+    order_v3 = deepcopy(order_v2)
+    order_v3["work_content_ids"] = {"w_1": []}
+    req_v3 = service.source_order(v2["id"], v2["id"], order_v3)
+    service._execute(repo.claim_next())
+    v3 = repo.request(req_v3["id"])["resume_versions"][-1]
+    assert v3["content"]["work_experiences"][0]["content"] == []
+
+    # Post-apply 0-Token undo directly back to v1 (origin) succeeds even after v1/v2 artifacts were cleaned!
+    from backend.profiles.schemas import DEFAULT_SECTION_ORDER
+
+    history = repo.history(row["job_id"])
+    latest_req = history[0]
+    assert [rv["id"] for rv in latest_req["resume_versions"]] == [v3["id"]]
+    # v1 and v2 are cleaned and excluded from resume_versions, yet exposed via restore order fields.
+    assert any(c["resume_version_id"] == v1["id"] and c["status"] == "cleaned" for r in history for c in r["artifact_cleanup"])
+    assert latest_req["previous_resume_order"] == {**order_v2, "section_order": list(DEFAULT_SECTION_ORDER)}
+    assert latest_req["origin_resume_order"] == {**origin_order, "section_order": list(DEFAULT_SECTION_ORDER)}
+    # Previous requests with cleaned versions do NOT expose cleaned versions in resume_versions.
+    assert repo.request(row["id"])["resume_versions"] == []
+
+    # Calling source_order with previous_resume_order restores the removed project/work subproject via 0-Token local_reflow!
+    restore_prev_req = service.source_order(v3["id"], v3["id"], latest_req["previous_resume_order"])
+    service._execute(repo.claim_next())
+    v4 = repo.request(restore_prev_req["id"])["resume_versions"][-1]
+    assert content_choice(v4["content"]).model_dump() == order_v2
+
+    # And restoring origin_resume_order directly from v4 restores v1 completely!
+    latest_after_v4 = repo.history(row["job_id"])[0]
+    assert latest_after_v4["origin_resume_order"] == {**origin_order, "section_order": list(DEFAULT_SECTION_ORDER)}
+    undo_req = service.source_order(v4["id"], v4["id"], latest_after_v4["origin_resume_order"])
+    service._execute(repo.claim_next())
+    v5 = repo.request(undo_req["id"])["resume_versions"][-1]
+    assert content_choice(v5["content"]).model_dump() == origin_order
+
+
+def test_source_order_module_order_only_undo_restores_default_section_order(short_tmp, monkeypatch):
+    import hashlib
+    from backend.materials.materializer import content_choice
+    from backend.profiles.schemas import DEFAULT_SECTION_ORDER
+
+    facts = _sample_facts()
+    sel = _selection_fitting_or_exceeding(facts, target_pages="auto", fixed_all=False)
+    _, repo, row = _setup_workspace(short_tmp, facts, sel)
+    mat_root = short_tmp / "materials"
+
+    class FakeRenderer:
+        def __init__(self, root: Path):
+            self.root = root
+
+        def render(self, request_id, resume_id, c, layout):
+            d = self.root / request_id / resume_id
+            d.mkdir(parents=True, exist_ok=True)
+            hb = canonical_json(c).encode()
+            pb = b"%PDF-1.4\n"
+            png = b"\x89PNG\r\n\x1a\n"
+            (d / "resume.html").write_bytes(hb)
+            (d / "resume.pdf").write_bytes(pb)
+            (d / "page-1.png").write_bytes(png)
+            return {
+                "html": {"path": str(d / "resume.html"), "bytes": len(hb), "sha256": hashlib.sha256(hb).hexdigest()},
+                "pdf": {"path": str(d / "resume.pdf"), "bytes": len(pb), "sha256": hashlib.sha256(pb).hexdigest(), "page_count": 1, "a4_points": [595.28, 841.89]},
+                "pages": [{"page": 1, "path": str(d / "page-1.png"), "bytes": len(png), "sha256": hashlib.sha256(png).hexdigest()}],
+            }
+
+    service = MaterialService(repo, FakeRenderer(mat_root), FixtureMaterialAdapter(), mode="production")
+    monkeypatch.setattr(service, "start", lambda: None)
+
+    # Generate v1 with default section_order (omitted in content_json for general-v1)
+    service._execute(repo.claim_next())
+    v1 = repo.request(row["id"])["resume_versions"][-1]
+    assert "section_order" not in v1["content"]
+
+    # v2: module-order-only reorder
+    mutated_sections = ["projects", "work_experiences", "skills", "summary", "education", "certificates"]
+    order_v2 = {
+        **content_choice(v1["content"]).model_dump(),
+        "section_order": mutated_sections,
+    }
+    req_v2 = service.source_order(v1["id"], v1["id"], order_v2)
+    service._execute(repo.claim_next())
+    v2 = repo.request(req_v2["id"])["resume_versions"][-1]
+    assert v2["content"]["section_order"] == mutated_sections
+
+    # v1 is cleaned and excluded from resume_versions, yet previous_resume_order explicitly carries DEFAULT_SECTION_ORDER
+    history = repo.history(row["job_id"])
+    latest_req = history[0]
+    assert [rv["id"] for rv in latest_req["resume_versions"]] == [v2["id"]]
+    assert any(c["resume_version_id"] == v1["id"] and c["status"] == "cleaned" for r in history for c in r["artifact_cleanup"])
+    assert latest_req["previous_resume_order"]["section_order"] == list(DEFAULT_SECTION_ORDER)
+    assert latest_req["origin_resume_order"]["section_order"] == list(DEFAULT_SECTION_ORDER)
+
+    # Undoing using previous_resume_order restores v3 back to DEFAULT_SECTION_ORDER (omitted in general-v1 content)
+    req_v3 = service.source_order(v2["id"], v2["id"], latest_req["previous_resume_order"])
+    service._execute(repo.claim_next())
+    v3 = repo.request(req_v3["id"])["resume_versions"][-1]
+    assert v3["content"].get("section_order", list(DEFAULT_SECTION_ORDER)) == list(DEFAULT_SECTION_ORDER)

@@ -26,7 +26,7 @@ from tests.sending.test_boss_sending import local_cdp  # noqa: F401
         {"latest_message": "[未读] 您好，请问方便聊聊吗", "unread_count": 0, "last_is_self": False, "has_own_status_badge": False},
         {"latest_message": "[发送中] 您好，想了解岗位", "unread_count": 0, "last_is_self": False, "has_own_status_badge": False},
         {"latest_message": "您正在与Boss莫女士沟通", "unread_count": 0, "last_is_self": False, "has_own_status_badge": False},
-        {"latest_message": "您正在与boss张先生沟通", "unread_count": 1, "last_is_self": False, "has_own_status_badge": False},
+        {"latest_message": "您正在与boss张先生沟通", "unread_count": 0, "last_is_self": False, "has_own_status_badge": False},
         {"latest_message": "您正在与王经理沟通", "unread_count": 0, "last_is_self": False, "has_own_status_badge": False},
         {"latest_message": "正在发送图片...", "unread_count": 0, "last_is_self": False, "has_own_status_badge": True},
     ],

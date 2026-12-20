@@ -22,6 +22,7 @@ export interface CollectionSettings {
   refresh_encounter_interval: number
   skip_headhunter: boolean
   skip_daily_or_hourly: boolean
+  skip_inactive_hr: boolean
 }
 
 type OptionalSetting =
@@ -29,6 +30,7 @@ type OptionalSetting =
   | 'refresh_encounter_interval'
   | 'skip_headhunter'
   | 'skip_daily_or_hourly'
+  | 'skip_inactive_hr'
 
 export interface LocalSalaryFilter {
   min_k: number | null

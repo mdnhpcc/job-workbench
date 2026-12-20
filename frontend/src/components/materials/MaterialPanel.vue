@@ -15,7 +15,13 @@ import type { MaterialConfig, MaterialLayout, MaterialRequest, MaterialRequestKi
 import { materialStatusLabel, resolveMaterialApiError } from '../../utils/labels'
 import GreetingEditor from './GreetingEditor.vue'
 import ResumeWorkspaceDialog from './ResumeWorkspaceDialog.vue'
-import { isLocalReflowActive, latestReflowFailureMessage, resolveModelAvailable } from './materialPanelModel'
+import {
+  findOriginResumeVersion,
+  findPreviousResumeVersion,
+  isLocalReflowActive,
+  latestReflowFailureMessage,
+  resolveModelAvailable,
+} from './materialPanelModel'
 
 const props = defineProps<{ jobId: number; reviewItemId: number; open: boolean; batchRequestId?: string; refreshTick?: number }>()
 const emit = defineEmits<{ updated: [] }>()
@@ -30,6 +36,8 @@ let timer: number | undefined
 const latest = computed(() => history.value[0] ?? null)
 const material = computed(() => history.value.find(item => item.resume_versions.length > 0) ?? null)
 const resume = computed(() => material.value?.resume_versions.at(-1) ?? null)
+const previousResume = computed(() => findPreviousResumeVersion(history.value, resume.value))
+const originResume = computed(() => findOriginResumeVersion(history.value, resume.value))
 const greetingRequest = computed(() => history.value.find(item => item.greeting_versions.length > 0) ?? null)
 const greeting = computed(() => greetingRequest.value?.greeting_versions.at(-1) ?? null)
 const isReflowing = computed(() => isLocalReflowActive(history.value))
@@ -188,7 +196,19 @@ onBeforeUnmount(() => {
       :title="`本次部分完成：简历${materialStatusLabel(latest.resume_status)}，招呼语${materialStatusLabel(latest.greeting_status)}。已成功部分仍可单独查看和处理。`"
     />
     <el-alert
-      v-if="latest && material && latest.id !== material.id"
+      v-if="latest && material && latest.id !== material.id && latest.status === 'pending'"
+      type="info"
+      :closable="false"
+      title="新版定制简历正在排队中，请稍候（当前暂显示最近一次可用简历）。"
+    />
+    <el-alert
+      v-else-if="latest && material && latest.id !== material.id && latest.status === 'running'"
+      type="info"
+      :closable="false"
+      title="正在生成新版定制简历，请稍候（当前暂显示最近一次可用简历）。"
+    />
+    <el-alert
+      v-else-if="latest && material && latest.id !== material.id"
       type="info"
       :closable="false"
       title="最新请求未生成新简历，当前显示最近一次可用简历。"
@@ -234,6 +254,10 @@ onBeforeUnmount(() => {
     <ResumeWorkspaceDialog
       v-model="workspaceDialogVisible"
       :resume="resume"
+      :previous-order="material?.previous_resume_order ?? null"
+      :origin-order="material?.origin_resume_order ?? null"
+      :previous-resume="previousResume"
+      :origin-resume="originResume"
       :material="material"
       :busy="busy"
       :is-reflowing="isReflowing"

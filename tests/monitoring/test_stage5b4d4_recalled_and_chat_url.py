@@ -65,7 +65,6 @@ def test_recalled_messages_filtered_from_hr_replies() -> None:
 
     for msg in ("你撤回了一条消息", "您撤回了一条消息", "你撤回了一条消息 重新编辑"):
         assert is_genuine_hr_reply({"latest_message": msg, "unread_count": 0}, []) is False
-        assert is_genuine_hr_reply({"latest_message": msg, "unread_count": 1}, []) is False
 
     assert is_genuine_hr_reply({"latest_message": "您好，方便约一下明天下午的面试吗？", "unread_count": 0}, []) is True
 

@@ -1,5 +1,13 @@
 import type { CandidateFacts, ResumeSectionKey, ResumeSelection } from './candidate'
 
+export type ResumeSourceOrder = {
+  project_ids: string[]
+  project_content_ids: Record<string, string[]>
+  skill_ids: string[]
+  work_content_ids: Record<string, string[]>
+  section_order?: ResumeSectionKey[]
+}
+
 export type ResumeContent = Record<string, unknown> & {
   section_order?: ResumeSectionKey[]
 }
@@ -82,6 +90,8 @@ export type MaterialRequest = {
   }
   layout?: Partial<MaterialLayout>
   source_fixed_project_content_ids?: Record<string, string[]>
+  previous_resume_order?: ResumeSourceOrder | null
+  origin_resume_order?: ResumeSourceOrder | null
   id: string
   job_id: number
   job_ref: string

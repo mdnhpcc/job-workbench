@@ -7,8 +7,13 @@ const props = defineProps<{task:CollectionTask;options:SearchOptions}>()
 const stopReason = computed(() => collectionStopReasonLabel(props.task.stop_reason))
 const selection=(field:keyof SearchOptions)=>{const value=props.task.search[field];const values=Array.isArray(value)?value:value?[value]:[];return values.map(v=>props.options[field].find(o=>o.value===v)?.label||v).join('、')||'搜索不限'}
 const frozenSalaryLabel=computed(()=>{const f=props.task.local_salary_filter;if(!f||(f.min_k==null&&f.max_k==null))return '不限';if(f.min_k!=null&&f.max_k!=null)return `${f.min_k}K – ${f.max_k}K`;if(f.min_k!=null)return `${f.min_k}K 及以上`;return `${f.max_k}K 及以下`})
-const extraFilterLabel=computed(()=>[props.task.settings.skip_headhunter?'跳过猎头/代招':'',props.task.settings.skip_daily_or_hourly?'跳过日结/时薪':''].filter(Boolean).join('、')||'无')
-const labels:Record<string,string>={batches:'批次',scanned:'扫描',duplicates:'重复遇见',filtered:'初筛跳过',salary_filtered:'薪资跳过',blacklist_filtered:'黑名单跳过',detail_success:'详情成功',detail_failed:'详情失败',detail_unavailable:'停招跳过',qualified_new:'新增合格',qualified_updated:'更新合格'}
+const extraFilterLabel=computed(()=>[props.task.settings.skip_headhunter?'跳过猎头/代招':'',props.task.settings.skip_daily_or_hourly?'跳过日结/时薪':'',props.task.settings.skip_inactive_hr?'跳过长期不活跃岗位':''].filter(Boolean).join('、')||'无')
+const showInactiveHrMetric=computed(()=>Boolean(props.task.settings.skip_inactive_hr||(props.task.counts.inactive_hr_filtered||0)>0))
+const labels=computed<Record<string,string>>(()=>{
+  const base:Record<string,string>={batches:'批次',scanned:'扫描',duplicates:'重复遇见',filtered:'初筛跳过',salary_filtered:'薪资跳过',blacklist_filtered:'黑名单跳过'}
+  if(showInactiveHrMetric.value)base.inactive_hr_filtered='不活跃跳过'
+  return{...base,detail_success:'详情成功',detail_failed:'详情失败',detail_unavailable:'停招跳过',qualified_new:'新增合格',qualified_updated:'更新合格'}
+})
 const percentage=computed(()=>Math.min(100,Math.round((props.task.progress?.completed_batches||0)/(props.task.progress?.total_batches||1)*100)))
 </script>
 <template><el-card class="progress-card" shadow="never"><template #header><div class="task-head"><b>任务进度</b><el-tag>{{collectionStatusLabel(task.status)}}</el-tag></div></template>

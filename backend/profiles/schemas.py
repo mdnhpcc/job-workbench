@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.profiles.limits import (
+    DEFAULT_FIXED_MIN_ITEMS,
     DEFAULT_TARGET_PAGES,
     DEFAULT_WORK_SECTION_TITLE,
     DEFAULT_WORK_SUBPROJECT_ORDER_MODE,
@@ -293,6 +294,7 @@ class JobPreferences(StrictModel):
 
 class GroupSelection(StrictModel):
     id: str
+    enabled: bool = Field(default=True, exclude_if=lambda value: value is True)
     fixed: bool = False
     item_display_count: int | None = Field(
         default=None,
@@ -306,6 +308,7 @@ class GroupSelection(StrictModel):
 
 class ParentSelection(StrictModel):
     id: str
+    enabled: bool = Field(default=True, exclude_if=lambda value: value is True)
     fixed: bool = False
     candidate_content_ids: list[str] = Field(default_factory=list)
     fixed_content_ids: list[str] = Field(default_factory=list)
@@ -338,6 +341,12 @@ class ResumeSelection(StrictModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
+    fixed_min_items: int | None = Field(
+        default=None,
+        ge=0,
+        le=MAX_SELECTION_WORK_ITEMS,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def selection_shape(self) -> "ResumeSelection":
@@ -357,22 +366,91 @@ class ResumeSelection(StrictModel):
                 raise ValueError("duplicate content selection")
             if len({g.id for g in item.group_selections}) != len(item.group_selections):
                 raise ValueError("duplicate group selection")
-        if sum(item.fixed for item in self.projects) > self.project_display_count:
+        if sum(item.fixed for item in self.projects if item.enabled) > self.project_display_count:
             raise ValueError("fixed projects exceed display count")
         if len(self.fixed_skill_ids) > self.skill_display_count:
             raise ValueError("fixed skills exceed display count")
         for item in self.projects:
             if item.item_display_count is not None and item.item_display_count > MAX_SELECTION_PROJECT_ITEMS:
                 raise ValueError("project item display count exceeds limit")
-            limit = item.item_display_count if item.item_display_count is not None else self.project_item_display_count
-            if len(item.fixed_content_ids) > limit:
-                raise ValueError("fixed project items exceed display count")
+            if item.enabled:
+                limit = item.item_display_count if item.item_display_count is not None else self.project_item_display_count
+                if len(item.fixed_content_ids) > limit:
+                    raise ValueError("fixed project items exceed display count")
         for item in self.work_experiences:
-            if not item.group_selections:
+            if item.enabled and not item.group_selections:
                 limit = item.item_display_count if item.item_display_count is not None else self.work_item_display_count
                 if len(item.fixed_content_ids) > limit:
                     raise ValueError("fixed work items exceed display count")
         return self
+
+
+def active_resume_selection(selection: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow-cloned selection dict excluding disabled projects, work experiences, and subprojects."""
+    if not isinstance(selection, dict):
+        return selection
+    active_projects = [
+        dict(proj)
+        for proj in (selection.get("projects") or [])
+        if isinstance(proj, dict) and proj.get("enabled", True) is not False
+    ]
+    facts_works = {
+        str(w["id"]): w
+        for w in (facts.get("work_experiences") or [])
+        if isinstance(w, dict) and w.get("id")
+    }
+    active_works: list[dict[str, Any]] = []
+    for work_sel in (selection.get("work_experiences") or []):
+        if not isinstance(work_sel, dict) or work_sel.get("enabled", True) is False:
+            continue
+        raw_groups = list(work_sel.get("group_selections") or [])
+        if not raw_groups:
+            active_works.append(dict(work_sel))
+            continue
+        disabled_gids = {
+            str(gs["id"])
+            for gs in raw_groups
+            if isinstance(gs, dict) and gs.get("id") and gs.get("enabled", True) is False
+        }
+        kept_groups = [
+            dict(gs)
+            for gs in raw_groups
+            if isinstance(gs, dict) and gs.get("enabled", True) is not False
+        ]
+        cloned = {**work_sel, "group_selections": kept_groups}
+        if disabled_gids:
+            facts_work = facts_works.get(str(work_sel.get("id") or "")) or {}
+            item_group = {
+                str(c["id"]): str(c.get("group_id") or "")
+                for c in (facts_work.get("content") or [])
+                if isinstance(c, dict) and c.get("id")
+            }
+            cloned["fixed_content_ids"] = [
+                cid
+                for cid in (work_sel.get("fixed_content_ids") or [])
+                if item_group.get(str(cid), "") not in disabled_gids
+            ]
+            cloned["candidate_content_ids"] = [
+                cid
+                for cid in (work_sel.get("candidate_content_ids") or [])
+                if item_group.get(str(cid), "") not in disabled_gids
+            ]
+        active_works.append(cloned)
+    return {
+        **selection,
+        "projects": active_projects,
+        "work_experiences": active_works,
+    }
+
+
+def effective_fixed_min_items(selection: dict[str, Any] | ResumeSelection | None) -> int:
+    """Return effective minimum items floor for fixed projects/subprojects (preserving explicit 0)."""
+    if selection is None:
+        return DEFAULT_FIXED_MIN_ITEMS
+    raw = selection.fixed_min_items if isinstance(selection, ResumeSelection) else selection.get("fixed_min_items")
+    if raw is None:
+        return DEFAULT_FIXED_MIN_ITEMS
+    return int(raw)
 
 
 def canonical_json(model: BaseModel | dict | list) -> str:
@@ -611,6 +689,8 @@ def validate_selection_references(facts: CandidateFacts, selection: ResumeSelect
             for g_index, group_sel in enumerate(selected.group_selections):
                 if group_sel.id not in work_group_ids:
                     raise SelectionReferenceError(("work_experiences", index, "group_selections", g_index), "所选工作子项目已不存在，请重新选择。")
+            if not selected.enabled:
+                continue
             tracked_groups = {group_sel.id for group_sel in selected.group_selections}
             group_by_child = {child.id: child.group_id for child in work.content}
             overview_limit = selected.item_display_count if selected.item_display_count is not None else selection.work_item_display_count
@@ -619,6 +699,8 @@ def validate_selection_references(facts: CandidateFacts, selection: ResumeSelect
                 raise SelectionReferenceError(("work_experiences", index, "fixed_content_ids"), "公司概览固定条目超出本项展示上限。")
             allowed_in_work = set(selected.fixed_content_ids) | set(selected.candidate_content_ids)
             for g_index, group_sel in enumerate(selected.group_selections):
+                if not group_sel.enabled:
+                    continue
                 eff_limit = group_sel.item_display_count if group_sel.item_display_count is not None else selection.work_item_display_count
                 fixed_in_group = sum(1 for cid in selected.fixed_content_ids if group_by_child.get(cid) == group_sel.id)
                 if fixed_in_group > eff_limit:

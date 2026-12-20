@@ -8,20 +8,24 @@ from backend.collection.connectors.fixture import InMemoryFixtureConnector, Safe
 from backend.collection.connectors.native_cdp import (
     CollectionStopped,
     ConnectorTerminalError,
+    DetailPageRuntimeError,
     DetailPageTimeoutError,
     JobUnavailableError,
     NativeChromeConnector as ChromeConnector,
     close_preserved_target,
 )
-from backend.collection.filters import is_daily_or_hourly_salary, salary_matches_range
+from backend.collection.filters import is_daily_or_hourly_salary, is_inactive_hr_status, salary_matches_range
 from backend.collection.repository import CollectionRepository, QuotaExceeded
 from backend.collection.search_filters import validate_snapshot
+from backend.db import connect
+from backend.job_bindings import upsert_job_chat_binding
 from backend.preparation.service import PreparationFailure, PreparationService
 from backend.preparation.redaction import RedactionFailure
 from backend.observability import RuntimeObservability
 
 
 MAX_CONSECUTIVE_DETAIL_TIMEOUTS = 3
+MAX_CONSECUTIVE_DETAIL_RUNTIME_ERRORS = 3
 
 
 class RecoverableCollectionInterruption(RuntimeError):
@@ -74,11 +78,13 @@ class CollectionRunner:
         connector_factory=None,
         *,
         observability: RuntimeObservability | None = None,
+        risk_cooldown_store=None,
     ):
         self.repository = repository
         self.preparation = preparation
         self.connector_factory = connector_factory or InMemoryFixtureConnector
         self.observability = observability
+        self.risk_cooldown_store = risk_cooldown_store
         self._preserved_tabs: dict[str, dict] = {}
         self._preserved_lock = threading.Lock()
 
@@ -130,12 +136,20 @@ class CollectionRunner:
             return
         elif isinstance(exc, SafetySignal):
             self.repository.set_status_if_running(task_id, "failed", f"safety_{exc}")
+            cooldown_state = None
+            if self.risk_cooldown_store is not None:
+                cooldown_state = self.risk_cooldown_store.trigger(
+                    "collection",
+                    f"safety_{exc}",
+                )
             if self.observability is not None:
                 self.observability.log_safety_audit(
                     module="collection",
                     task_id=task_id,
                     event_kind="safety_signal",
                     reason_code=f"safety_{exc}",
+                    cooldown_minutes=cooldown_state.get("remaining_minutes") if cooldown_state else None,
+                    cooldown_until=cooldown_state.get("expires_at") if cooldown_state else None,
                 )
         elif isinstance(exc, ConnectorTerminalError):
             next_status = "interrupted" if _is_recoverable_terminal(exc) else "failed"
@@ -224,7 +238,13 @@ class CollectionRunner:
                                             break
                                         for card in cards:
                                             self.repository.stage_card(batch_id, card.model_dump(mode="json"), combo_search)
-                                        self.repository.finish_batch(batch_id, "list_no_progress_end_unknown" if getattr(connector, "list_state", "") == "no_progress" else "")
+                                        list_state = getattr(connector, "list_state", "")
+                                        self.repository.finish_batch(
+                                            batch_id,
+                                            "list_no_progress_end_unknown"
+                                            if list_state == "no_progress"
+                                            else ("boss_search_empty_shell" if list_state == "empty_shell" else ""),
+                                        )
                                     except (SafetySignal, CollectionStopped):
                                         raise
                                     except Exception as exc:
@@ -237,6 +257,10 @@ class CollectionRunner:
                                     state = getattr(connector, "list_state", "advanced")
                                     if state == "confirmed_end":
                                         pending_outcome = ("completed", "confirmed_site_end", None)
+                                        early_exit = True
+                                        break
+                                    if state == "empty_shell":
+                                        pending_outcome = ("paused", "boss_search_empty_shell", "empty_shell_paused")
                                         early_exit = True
                                         break
                                     if state == "no_progress":
@@ -297,8 +321,10 @@ class CollectionRunner:
     def _process_due(self, task_id: str, connector, settings: dict, *, local_salary_filter: dict | None = None) -> bool:
         closed_skipped = 0
         consecutive_detail_timeouts = 0
+        consecutive_detail_runtime_errors = 0
         salary_filter = local_salary_filter if local_salary_filter is not None else settings.get("local_salary_filter")
         skip_daily_or_hourly = bool(settings.get("skip_daily_or_hourly", False))
+        skip_inactive_hr = bool(settings.get("skip_inactive_hr", False))
         try:
             for encounter in self.repository.due_encounters(task_id):
                 if not self.repository.is_running(task_id):
@@ -320,6 +346,12 @@ class CollectionRunner:
                     if detail_reject_reason:
                         self.repository.skip_detail_attempt(attempt_id, detail_reject_reason)
                         consecutive_detail_timeouts = 0
+                        consecutive_detail_runtime_errors = 0
+                        continue
+                    if skip_inactive_hr and is_inactive_hr_status(detail.hr_active):
+                        self.repository.skip_detail_attempt(attempt_id, "inactive_hr_rejected")
+                        consecutive_detail_timeouts = 0
+                        consecutive_detail_runtime_errors = 0
                         continue
                     raw_text = detail.raw_text
                     benefits_extra = detail.benefits_text.strip()
@@ -329,18 +361,55 @@ class CollectionRunner:
                     if not self.repository.is_running(task_id):
                         return False
                     self.preparation.promote(attempt_id, detail_salary=detail.salary)
+                    if detail.hr_name.strip() or detail.hr_title.strip() or detail.hr_active.strip():
+                        with connect(self.repository.path) as cx:
+                            job_row = cx.execute(
+                                "SELECT id, company FROM jobs WHERE platform='boss' AND stable_job_id=?",
+                                (str(encounter["stable_job_id"]),),
+                            ).fetchone()
+                        if job_row is not None:
+                            upsert_job_chat_binding(
+                                self.repository.path,
+                                int(job_row["id"]),
+                                hr_name=detail.hr_name,
+                                hr_title=detail.hr_title,
+                                hr_active=detail.hr_active,
+                                observed_company=str(job_row["company"] or ""),
+                                source="collection",
+                            )
                     consecutive_detail_timeouts = 0
+                    consecutive_detail_runtime_errors = 0
                 except SafetySignal:
                     raise
                 except CollectionStopped:
                     return False
                 except DetailPageTimeoutError as exc:
                     consecutive_detail_timeouts += 1
+                    consecutive_detail_runtime_errors = 0
                     self.repository.fail_attempt(attempt_id, exc.reason)
                     if consecutive_detail_timeouts >= MAX_CONSECUTIVE_DETAIL_TIMEOUTS:
                         raise RecoverableCollectionInterruption("consecutive_detail_timeouts") from None
+                except DetailPageRuntimeError as exc:
+                    consecutive_detail_runtime_errors += 1
+                    consecutive_detail_timeouts = 0
+                    self.repository.fail_attempt(attempt_id, exc.reason)
+                    if self.observability is not None:
+                        diag = exc.diagnostic or {}
+                        self.observability.log_safety_audit(
+                            module="collection",
+                            task_id=task_id,
+                            event_kind="detail_runtime_exception",
+                            reason_code=exc.reason,
+                            script_check=str(diag.get("check") or "unknown"),
+                            js_error_type=str(diag.get("type") or "unknown"),
+                            js_line=diag.get("line") if isinstance(diag.get("line"), int) else None,
+                            js_column=diag.get("column") if isinstance(diag.get("column"), int) else None,
+                        )
+                    if consecutive_detail_runtime_errors >= MAX_CONSECUTIVE_DETAIL_RUNTIME_ERRORS:
+                        raise RecoverableCollectionInterruption("consecutive_detail_runtime_errors") from None
                 except JobUnavailableError as exc:
                     consecutive_detail_timeouts = 0
+                    consecutive_detail_runtime_errors = 0
                     closed_skipped += 1
                     self.repository.fail_attempt(attempt_id, f"job_unavailable:{exc.reason}")
                     self.repository.mark_job_closed_if_exists(str(encounter["stable_job_id"]))
@@ -350,6 +419,7 @@ class CollectionRunner:
                 except Exception as exc:
                     if isinstance(exc, PreparationFailure) and str(exc) == "JOB_CLOSED":
                         consecutive_detail_timeouts = 0
+                        consecutive_detail_runtime_errors = 0
                         closed_skipped += 1
                         self.repository.fail_attempt(attempt_id, "job_unavailable:job_closed")
                         self.repository.mark_job_closed_if_exists(str(encounter["stable_job_id"]))

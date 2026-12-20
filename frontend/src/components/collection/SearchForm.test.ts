@@ -68,7 +68,7 @@ describe('seven search controls',()=>{
       const fetchMock=vi.fn().mockImplementation(async(url:string,_init?:RequestInit)=>({ok:true,status:200,json:async()=>url.endsWith('/session')?{session_token:'TEST ONLY'}:task}))
       vi.stubGlobal('fetch',fetchMock)
       const {createCollectionTask,collectionTask,continueCollectionTask}=await import('../../api/collection')
-      const settings={max_batches_per_combo:10,delay_multiplier:1.5,daily_list_limit:60,daily_detail_limit:150,refresh_existing_jobs:false,refresh_encounter_interval:5,skip_headhunter:false,skip_daily_or_hourly:false}
+      const settings={max_batches_per_combo:10,delay_multiplier:1.5,daily_list_limit:60,daily_detail_limit:150,refresh_existing_jobs:false,refresh_encounter_interval:5,skip_headhunter:false,skip_daily_or_hourly:false,skip_inactive_hr:false}
       await createCollectionTask(state.value,settings)
       const creation=fetchMock.mock.calls.find(([url])=>url.endsWith('/tasks'))!
       expect(JSON.parse(String((creation[1] as RequestInit).body)).search).toEqual(frozen)

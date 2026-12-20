@@ -250,4 +250,90 @@ describe('BossActivityBar', () => {
       unmount()
     }
   })
+
+  it('displays risk cooldown badge with source/reason/remaining minutes and supports manual clear', async () => {
+    const winMock = createWindowMock()
+    vi.stubGlobal('window', winMock)
+
+    let cleared = false
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/session')) {
+        return new Response(JSON.stringify({ session_token: 'tok-test' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.endsWith('/api/settings/risk-cooldown/clear') && init?.method === 'POST') {
+        cleared = true
+        return new Response(JSON.stringify({
+          active: false,
+          remaining_seconds: 0,
+          remaining_minutes: 0,
+          module: '',
+          reason_code: '',
+          triggered_at: '',
+          expires_at: '',
+          message: '',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        date: '2026-12-20',
+        list_used: 3,
+        list_limit: 60,
+        list_level: 'normal',
+        detail_used: 5,
+        detail_limit: 150,
+        detail_level: 'normal',
+        jobs_added_today: 4,
+        sent_today: 1,
+        sent_limit: 150,
+        sent_level: 'normal',
+        risk_cooldown: cleared
+          ? {
+            active: false,
+            remaining_seconds: 0,
+            remaining_minutes: 0,
+            module: '',
+            reason_code: '',
+            triggered_at: '',
+            expires_at: '',
+            message: '',
+          }
+          : {
+            active: true,
+            remaining_seconds: 780,
+            remaining_minutes: 13,
+            module: 'collection',
+            reason_code: 'safety_captcha',
+            triggered_at: '2026-12-20T10:00:00+08:00',
+            expires_at: '2026-12-20T10:15:00+08:00',
+            message: '账号风控冷却中',
+          },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const comp = clientComponent(BossActivityBar, barSource, 'BossActivityBar.vue')
+    const { root, unmount } = mount(h(comp))
+    try {
+      await vi.waitFor(() => {
+        expect(collectText(root)).toContain('风控冷却中')
+      })
+      const text = collectText(root)
+      expect(text).toContain('岗位采集')
+      expect(text).toContain('验证码/安全验证')
+      expect(text).toContain('剩 13 分钟')
+
+      const clearBtn = findByTag(root, 'button').find(b => collectText(b).includes('解除冷却'))
+      expect(clearBtn).toBeDefined()
+      clearBtn!.props.onClick()
+
+      await vi.waitFor(() => {
+        expect(cleared).toBe(true)
+        expect(collectText(root)).not.toContain('风控冷却中')
+      })
+    } finally {
+      unmount()
+    }
+  })
 })

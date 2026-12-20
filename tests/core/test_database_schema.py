@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from backend import db
 from backend.app import app
+from backend.job_bindings import get_job_chat_binding, list_job_chat_bindings, upsert_job_chat_binding
 from backend.sending.repository import SendRepository
 from tests.support.review_fixtures import add_job
 
@@ -29,15 +30,17 @@ EXPECTED_INDEXES = {
     "idx_send_batch_fifo",
     "idx_send_steps_task",
     "idx_followup_job_seq",
+    "idx_job_chat_bindings_hr",
+    "idx_job_chat_bindings_boss",
 }
 
 
-def test_fresh_initialize_database_creates_exact_v11_schema_and_default_policy(tmp_path: Path) -> None:
-    db_path = tmp_path / "fresh-v11.sqlite3"
+def test_fresh_initialize_database_creates_exact_v12_schema_and_default_policy(tmp_path: Path) -> None:
+    db_path = tmp_path / "fresh-v12.sqlite3"
     db.initialize_database(db_path)
 
     with db.connect(db_path) as cx:
-        assert cx.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 11
+        assert cx.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 12
         assert cx.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert cx.execute("PRAGMA foreign_key_check").fetchall() == []
         assert cx.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -47,14 +50,27 @@ def test_fresh_initialize_database_creates_exact_v11_schema_and_default_policy(t
             for row in cx.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
         }
         assert tables == set(db.SCHEMA_TABLES)
-        assert db.V11_TABLES == db.SCHEMA_TABLES
-        assert len(tables) == 20
+        assert len(db.V11_TABLES) == 20
+        assert db.SCHEMA_TABLES == db.V11_TABLES | frozenset({"job_chat_bindings"})
+        assert len(tables) == 21
 
         indexes = {
             row[0]
             for row in cx.execute("SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'")
         }
         assert indexes == EXPECTED_INDEXES
+
+        jcb_cols = {row[1] for row in cx.execute("PRAGMA table_info(job_chat_bindings)")}
+        assert jcb_cols == {
+            "job_id",
+            "hr_name",
+            "hr_title",
+            "hr_active",
+            "encrypt_boss_id",
+            "observed_company",
+            "source",
+            "updated_at",
+        }
 
         # Key v11 schema invariants across domains.
         rb_cols = {row[1] for row in cx.execute("PRAGMA table_info(review_batches)")}
@@ -134,24 +150,103 @@ def test_v11_followup_constraints_and_transitions(tmp_path: Path) -> None:
             )
 
 
-def test_idempotent_reinit_preserves_existing_v11_data_and_accepts_legacy_args(tmp_path: Path) -> None:
-    db_path = tmp_path / "existing-v11.sqlite3"
+def test_idempotent_reinit_preserves_existing_v12_data_and_accepts_legacy_args(tmp_path: Path) -> None:
+    db_path = tmp_path / "existing-v12.sqlite3"
     db.initialize_database(db_path)
     job_id = add_job(db_path, 7)
 
-    # Re-initializing an existing populated v11 DB with legacy positional/keyword args is a no-op.
+    # Re-initializing an existing populated v12 DB with legacy positional/keyword args is a no-op.
     backup_arg = tmp_path / "unused-backup.sqlite3"
     db.initialize_database(db_path, backup_arg, schema10_backup_path=backup_arg)
     assert not backup_arg.exists()
 
     with db.connect(db_path) as cx:
-        assert cx.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert cx.execute("PRAGMA user_version").fetchone()[0] == 12
         assert cx.execute("SELECT COUNT(*) FROM jobs WHERE id=?", (job_id,)).fetchone()[0] == 1
         assert cx.execute("SELECT COUNT(*) FROM scoring_policy_versions").fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("legacy_version", [1, 2, 5, 9, 10, 12])
-def test_initialize_database_rejects_non_v11_or_corrupted_schema(tmp_path: Path, legacy_version: int) -> None:
+def test_v11_populated_database_auto_migrates_atomically_to_v12_without_data_loss(tmp_path: Path) -> None:
+    db_path = tmp_path / "populated-v11.sqlite3"
+    db.initialize_database(db_path)
+    job1 = add_job(db_path, 1)
+    job2 = add_job(db_path, 2)
+    SendRepository(db_path).followup(job1, "awaiting_reply", 0)
+
+    # Downgrade to exact v11 shape (20 tables, user_version=11) with live populated rows
+    with db.connect(db_path) as cx:
+        cx.execute("DROP TABLE job_chat_bindings")
+        cx.execute("PRAGMA user_version = 11")
+        assert cx.execute("PRAGMA user_version").fetchone()[0] == 11
+        v11_tables = {
+            row[0]
+            for row in cx.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        }
+        assert v11_tables == set(db.V11_TABLES)
+
+    # Auto-upgrade v11 -> v12
+    db.initialize_database(db_path)
+    with db.connect(db_path) as cx:
+        assert cx.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert cx.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert cx.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        tables = {
+            row[0]
+            for row in cx.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        }
+        assert tables == set(db.SCHEMA_TABLES)
+        indexes = {
+            row[0]
+            for row in cx.execute("SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'")
+        }
+        assert {"idx_job_chat_bindings_hr", "idx_job_chat_bindings_boss"} <= indexes
+        assert cx.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 2
+        assert cx.execute("SELECT COUNT(*) FROM job_followup_status_versions").fetchone()[0] == 1
+
+    # Idempotent re-init after migration
+    db.initialize_database(db_path)
+
+    # Exercise job_bindings upsert/get/list with non-empty merge preservation
+    first = upsert_job_chat_binding(
+        db_path,
+        job1,
+        hr_name="张女士",
+        hr_title="招聘经理",
+        hr_active="刚刚活跃",
+        observed_company="星河科技",
+        source="collection",
+    )
+    assert first["hr_name"] == "张女士"
+    assert first["hr_title"] == "招聘经理"
+    assert first["hr_active"] == "刚刚活跃"
+
+    # Empty strings must NOT overwrite previously saved non-empty fields
+    merged = upsert_job_chat_binding(
+        db_path,
+        job1,
+        hr_name="",
+        hr_title="",
+        hr_active="今日活跃",
+        encrypt_boss_id="boss_enc_001",
+        source="sending",
+    )
+    assert merged["hr_name"] == "张女士"
+    assert merged["hr_title"] == "招聘经理"
+    assert merged["hr_active"] == "今日活跃"
+    assert merged["encrypt_boss_id"] == "boss_enc_001"
+    assert merged["observed_company"] == "星河科技"
+    assert merged["source"] == "sending"
+
+    assert get_job_chat_binding(db_path, job1) == merged
+    assert get_job_chat_binding(db_path, job2) is None
+    listed = list_job_chat_bindings(db_path, [job1, job2])
+    assert list(listed.keys()) == [job1]
+    assert list_job_chat_bindings(db_path, []) == {}
+    assert list(list_job_chat_bindings(db_path).keys()) == [job1]
+
+
+@pytest.mark.parametrize("legacy_version", [1, 2, 5, 9, 10, 13])
+def test_initialize_database_rejects_non_v12_or_corrupted_schema(tmp_path: Path, legacy_version: int) -> None:
     legacy_path = tmp_path / f"legacy-v{legacy_version}.sqlite3"
     db.initialize_database(legacy_path)
     with db.connect(legacy_path) as cx:
@@ -161,14 +256,26 @@ def test_initialize_database_rejects_non_v11_or_corrupted_schema(tmp_path: Path,
         db.initialize_database(legacy_path)
 
 
-def test_initialize_database_rejects_missing_table_even_at_v11(tmp_path: Path) -> None:
-    broken_path = tmp_path / "missing-table-v11.sqlite3"
-    db.initialize_database(broken_path)
-    with db.connect(broken_path) as cx:
+def test_initialize_database_rejects_missing_table_at_v11_and_v12(tmp_path: Path) -> None:
+    broken_v12 = tmp_path / "missing-table-v12.sqlite3"
+    db.initialize_database(broken_v12)
+    with db.connect(broken_v12) as cx:
         cx.execute("DROP TABLE job_followup_status_versions")
 
     with pytest.raises(db.DatabaseSchemaError, match="UNKNOWN_DATABASE_SCHEMA"):
-        db.initialize_database(broken_path)
+        db.initialize_database(broken_v12)
+
+    broken_v11 = tmp_path / "missing-table-v11.sqlite3"
+    db.initialize_database(broken_v11)
+    with db.connect(broken_v11) as cx:
+        cx.execute("DROP TABLE job_chat_bindings")
+        cx.execute("DROP TABLE job_followup_status_versions")
+        cx.execute("PRAGMA user_version = 11")
+
+    with pytest.raises(db.DatabaseSchemaError, match="UNKNOWN_DATABASE_SCHEMA"):
+        db.initialize_database(broken_v11)
+    with db.connect(broken_v11) as cx:
+        assert cx.execute("PRAGMA user_version").fetchone()[0] == 11
 
 
 def test_unexpected_error_middleware_preserves_cors_for_allowed_origin_and_keeps_403_strict(monkeypatch) -> None:

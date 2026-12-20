@@ -5,12 +5,14 @@ import { ID_INJECTION_KEY } from 'element-plus'
 import {
   INSURANCE_LABELS,
   MATERIAL_ERROR_LABELS,
+  PREFILTER_REASON_LABELS,
   SCORE_MAX_VALUES,
   SEND_ERROR_LABELS,
   autoGreetingStatusLabel,
   batchStatusLabel,
   bottomLineStatusLabel,
   collectionStatusLabel,
+  collectionStopReasonLabel,
   formatBenefitText,
   formatBottomLineRule,
   formatDateTime,
@@ -20,7 +22,10 @@ import {
   materialErrorLabel,
   materialRequestKindLabel,
   materialStatusLabel,
+  prefilterReasonLabel,
   resolveMaterialApiError,
+  riskCooldownModuleLabel,
+  riskCooldownReasonLabel,
   scoreLabel,
   scoreMax,
   sendErrorLabel,
@@ -527,12 +532,31 @@ describe('Chinese UI label helpers and review/board rendering', () => {
   it('localizes Stage 2 send error codes cleanly', () => {
     expect(SEND_ERROR_LABELS.JOB_CLOSED).toBe('岗位已停招/下架，已自动关闭')
     expect(sendErrorLabel('JOB_CLOSED')).toBe('岗位已停招/下架，已自动关闭')
+    expect(SEND_ERROR_LABELS.HR_ALREADY_CONTACTED_OTHER_JOB).toBe(
+      '已与该 HR 沟通其他岗位，切换职位会通知对方，为避免重复打扰已自动跳过（如需沟通此新岗位，请前往 BOSS 手动确认）',
+    )
+    expect(sendErrorLabel('HR_ALREADY_CONTACTED_OTHER_JOB')).toContain('切换职位会通知对方')
     expect(sendErrorLabel('PRESET_GREETING_POPUP_BLOCKED')).toContain('自动/预设打招呼')
     expect(sendErrorLabel('OUTSIDE_SEND_WINDOW')).toContain('允许发送时段')
     expect(sendErrorLabel('DAILY_SEND_LIMIT_REACHED')).toContain('今日发送上限')
     expect(sendErrorLabel('SEND_NOT_STABLE')).toContain('状态未稳定')
     expect(sendErrorLabel('captcha')).toContain('验证码')
+    expect(sendErrorLabel('RISK_COOLDOWN_ACTIVE')).toContain('风控冷却')
     expect(sendErrorLabel('UNKNOWN_CUSTOM_CODE')).toBe('UNKNOWN_CUSTOM_CODE')
     expect(sendErrorLabel('')).toBe('')
+  })
+
+  it('localizes stage2 collection, prefilter, and risk cooldown labels cleanly', () => {
+    expect(PREFILTER_REASON_LABELS.inactive_hr_rejected).toBe('长期不活跃（僵尸岗）')
+    expect(prefilterReasonLabel('inactive_hr_rejected')).toBe('长期不活跃（僵尸岗）')
+    expect(collectionStopReasonLabel('detail_runtime_exception')).toContain('脚本读取异常')
+    expect(collectionStopReasonLabel('consecutive_detail_runtime_errors')).toContain('连续 3 个岗位详情页脚本异常')
+    expect(collectionStopReasonLabel('boss_search_empty_shell')).toContain('空壳页面')
+    expect(collectionStopReasonLabel('RISK_COOLDOWN_ACTIVE')).toContain('风控冷却')
+    expect(riskCooldownModuleLabel('collection')).toBe('岗位采集')
+    expect(riskCooldownModuleLabel('sending')).toBe('投递发送')
+    expect(riskCooldownModuleLabel('monitoring')).toBe('回复监测')
+    expect(riskCooldownReasonLabel('safety_captcha')).toBe('验证码/安全验证')
+    expect(riskCooldownReasonLabel('rate_limit')).toBe('频率限制')
   })
 })

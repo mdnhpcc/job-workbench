@@ -67,9 +67,10 @@ export interface JobPreferences {
 }
 export type TargetPages = 'auto' | '1' | '2'
 export type WorkSubprojectOrderMode = 'chronological' | 'relevance'
-export interface GroupSelection { id: string; fixed: boolean; item_display_count?: number }
+export interface GroupSelection { id: string; enabled?: boolean; fixed: boolean; item_display_count?: number }
 export interface ParentSelection {
   id: string
+  enabled?: boolean
   fixed: boolean
   candidate_content_ids: string[]
   fixed_content_ids: string[]
@@ -88,6 +89,7 @@ export interface ResumeSelection {
   display_counts_confirmed: boolean
   target_pages?: TargetPages
   work_subproject_order_mode?: WorkSubprojectOrderMode
+  fixed_min_items?: number
 }
 export const SELECTION_LIMITS = {
   projects: 8,
@@ -116,7 +118,7 @@ export const emptyPreferences = (): JobPreferences => ({
   greeting_preference: '',
   ai_assist_enabled: true,
 })
-export const emptySelection = (): ResumeSelection => ({ projects: [], fixed_skill_ids: [], candidate_skill_ids: [], work_experiences: [], project_display_count: 0, project_item_display_count: 0, skill_display_count: 0, work_item_display_count: 0, display_counts_confirmed: false, target_pages: '2', work_subproject_order_mode: 'chronological' })
+export const emptySelection = (): ResumeSelection => ({ projects: [], fixed_skill_ids: [], candidate_skill_ids: [], work_experiences: [], project_display_count: 0, project_item_display_count: 0, skill_display_count: 0, work_item_display_count: 0, display_counts_confirmed: false, target_pages: '2', work_subproject_order_mode: 'chronological', fixed_min_items: 3 })
 const defaultWorkBucketMax = (facts: CandidateFacts): number => {
   let largest = 0
   for (const work of facts.work_experiences) {

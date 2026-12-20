@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from backend.collection.connectors.boss import (
-    DETAIL_EXTRACT_SCRIPT, LIST_END_SCRIPT, LIST_EXTRACT_SCRIPT, SAFETY_SCRIPT, SCROLL_LIST_SCRIPT,
+    DETAIL_EXTRACT_SCRIPT, EMPTY_SHELL_SCRIPT, LIST_END_SCRIPT, LIST_EXTRACT_SCRIPT, SAFETY_SCRIPT, SCROLL_LIST_SCRIPT,
     build_search_parameters, filter_verification_script, require_verified_filters, interruptible_wait,
 )
 from backend.collection.connectors.fixture import SafetySignal
@@ -47,10 +47,11 @@ RUNTIME_CHECKS = {
     LIST_END_SCRIPT: 'list_end',
     SCROLL_LIST_SCRIPT: 'list_scroll',
     DETAIL_EXTRACT_SCRIPT: 'detail_extract',
+    EMPTY_SHELL_SCRIPT: 'empty_shell',
 }
 
 
-def _runtime_exception_action(script, metadata) -> str:
+def _runtime_exception_diagnostic(script, metadata) -> dict:
     check = RUNTIME_CHECKS.get(script, 'unknown') if isinstance(script, str) else 'unknown'
     if isinstance(script, str) and script.startswith('() => { const expected='):
         check = 'filter_verification'
@@ -62,6 +63,11 @@ def _runtime_exception_action(script, metadata) -> str:
         position = metadata.get(field)
         if type(position) is int and 0 <= position < 2**53:
             diagnostic[field] = position
+    return diagnostic
+
+
+def _runtime_exception_action(script, metadata) -> str:
+    diagnostic = _runtime_exception_diagnostic(script, metadata)
     return 'runtime_exception:' + json.dumps(diagnostic, separators=(',', ':'))
 
 
@@ -78,6 +84,15 @@ class DetailPageTimeoutError(RuntimeError):
 
     def __init__(self, reason: str = "detail_navigate_timeout"):
         self.reason = reason
+        super().__init__(reason)
+
+
+class DetailPageRuntimeError(RuntimeError):
+    """Recoverable per-job JS runtime exception on the dedicated detail tab."""
+
+    def __init__(self, reason: str = "detail_runtime_exception", diagnostic: dict | None = None):
+        self.reason = reason
+        self.diagnostic = dict(diagnostic or {})
         super().__init__(reason)
 
 
@@ -322,13 +337,14 @@ class NativeChromeConnector:
     def __init__(self, cdp_url: str, *, delay_multiplier: float = 1.5, stopped=None,
                  _test_origin: str | None = None, reuse_target_id: str | None = None,
                  initial_list_search: str | None = None, initial_list_parameters: dict[str, str | int] | None = None,
-                 initial_loaded_ids: set[str] | None = None):
+                 initial_loaded_ids: set[str] | None = None, risk_confirm_delay: float = 0.35):
         self.cdp_url = _endpoint(cdp_url)
         self._origin = _endpoint(_test_origin) if _test_origin else 'https://www.zhipin.com'
         self._test_origin = _test_origin
         if not math.isfinite(delay_multiplier) or not 1 <= delay_multiplier <= 5:
             raise ValueError('INVALID_DELAY_MULTIPLIER')
         self._delay_multiplier = delay_multiplier
+        self._risk_confirm_delay = max(0.0, float(risk_confirm_delay))
         self._list_timeout = max(30.0, 20 * delay_multiplier)
         self._detail_timeout = max(30.0, 22 * delay_multiplier)
         self._reuse_target_id = reuse_target_id.strip() if isinstance(reuse_target_id, str) and reuse_target_id.strip() else None
@@ -359,6 +375,7 @@ class NativeChromeConnector:
         self.cleanup_receipt = None
         self.cleanup_error = None
         self.terminal_error: ConnectorTerminalError | None = None
+        self.last_runtime_exception: dict | None = None
         self.diagnostics: list[dict] = []
         self.first_signal: dict | None = None
         self._phase = 'list'
@@ -387,6 +404,7 @@ class NativeChromeConnector:
             and self.cleanup_error is None
             and self._owned_target_id
             and self._list_search is not None
+            and self.list_state != 'empty_shell'
         )
 
     def preserved_tab_snapshot(self) -> dict | None:
@@ -613,7 +631,9 @@ class NativeChromeConnector:
                 if code == 'CONTEXT_DESTROYED':
                     raise ContextDestroyed('CONTEXT_DESTROYED')
                 if op == 'evaluate' and code == 'RUNTIME_EXCEPTION':
-                    self.actions.append(_runtime_exception_action(params.get('script'), value.get('runtime_exception')))
+                    diagnostic = _runtime_exception_diagnostic(params.get('script'), value.get('runtime_exception'))
+                    self.last_runtime_exception = diagnostic
+                    self.actions.append('runtime_exception:' + json.dumps(diagnostic, separators=(',', ':')))
                 raise RuntimeError(code if isinstance(code, str) and code in ERROR_CODES else 'IPC_PROTOCOL_ERROR')
             if 'result' not in value:
                 raise RuntimeError('IPC_PROTOCOL_ERROR')
@@ -760,9 +780,24 @@ class NativeChromeConnector:
         signal = self._read(SAFETY_SCRIPT, deadline)
         if signal and signal not in SAFETY_CODES:
             raise RuntimeError('IPC_PROTOCOL_ERROR')
-        self.actions.append(f"safety:{signal or 'clear'}")
-        if signal:
-            raise SafetySignal(signal)
+        if not signal:
+            self.actions.append("safety:clear")
+            return
+        if self._risk_confirm_delay > 0:
+            wait_seconds = min(self._risk_confirm_delay, max(0.0, deadline - time.monotonic()))
+            if wait_seconds > 0:
+                if interruptible_wait(wait_seconds, self._stopped):
+                    raise CollectionStopped('COLLECTION_STOPPED')
+            confirm_deadline = max(deadline, time.monotonic() + 1.0)
+            confirmed = self._read(SAFETY_SCRIPT, confirm_deadline)
+            if confirmed and confirmed not in SAFETY_CODES:
+                raise RuntimeError('IPC_PROTOCOL_ERROR')
+            if not confirmed:
+                self.actions.append(f"safety_transient_cleared:{signal}")
+                return
+            signal = confirmed
+        self.actions.append(f"safety:{signal}")
+        raise SafetySignal(signal)
 
     def _pause(self, seconds, deadline):
         end = min(time.monotonic() + seconds, deadline)
@@ -829,6 +864,11 @@ class NativeChromeConnector:
                 self.actions.append('list_end:explicit')
                 return []
             self._pause(.2, deadline)
+        shell_deadline = max(deadline, time.monotonic() + 1.0)
+        if self._read(EMPTY_SHELL_SCRIPT, shell_deadline) is True:
+            self.list_state = 'empty_shell'
+            self.actions.append('list_empty_shell:detected')
+            return []
         if not verified:
             require_verified_filters(last_verification)
         self.list_state = 'no_progress'
@@ -881,7 +921,8 @@ class NativeChromeConnector:
             raise RuntimeError('CDP_DISCONNECTED')
         if self._detail_worker is None:
             self._detail_worker = NativeChromeConnector(self.cdp_url, delay_multiplier=self._delay_multiplier,
-                stopped=lambda: self._stopped(), _test_origin=self._test_origin)
+                stopped=lambda: self._stopped(), _test_origin=self._test_origin,
+                risk_confirm_delay=self._risk_confirm_delay)
             self._detail_worker._detail_timeout = self._detail_timeout
             self._detail_worker.__enter__()
         try:
@@ -896,6 +937,12 @@ class NativeChromeConnector:
                 self._recycle_detail_worker()
                 self._raise_if_recycled_safety_or_cleanup_failed()
                 raise DetailPageTimeoutError('detail_navigate_timeout') from None
+            if exc.code == 'RUNTIME_EXCEPTION' and exc.operation == 'evaluate':
+                diagnostic = dict(getattr(self._detail_worker, 'last_runtime_exception', None) or {})
+                self.actions.append(f'detail_runtime_exception:{stable_job_id}')
+                self._recycle_detail_worker()
+                self._raise_if_recycled_safety_or_cleanup_failed()
+                raise DetailPageRuntimeError('detail_runtime_exception', diagnostic=diagnostic) from None
             self.terminal_error = exc
             raise
 

@@ -8,7 +8,7 @@ from backend.collection.cities import UnknownCity, city_codes
 from backend.collection.repository import ActiveTaskExists
 from backend.collection.schemas import CollectionSettings, CreateTaskRequest
 from backend.collection.search_filters import OPTIONS, catalog
-from backend.collection.service import CollectionExecutionActive, current_salary_filter
+from backend.collection.service import CollectionExecutionActive, CollectionRiskCooldownActive, current_salary_filter
 from backend.local_security import ApiProblem
 from backend.preparation.repository import PreparationDrift
 from backend.preparation.service import PreparationFailure
@@ -27,6 +27,7 @@ _REQUEST_FIELDS = {
     "daily_detail_limit": "每日详情上限", "refresh_existing_jobs": "更新已入库岗位",
     "refresh_encounter_interval": "遇见更新间隔",
     "skip_headhunter": "跳过猎头/代招岗位", "skip_daily_or_hourly": "跳过日结/时薪岗位",
+    "skip_inactive_hr": "跳过长期不活跃岗位",
 }
 
 
@@ -92,6 +93,8 @@ def create_task(payload: CreateTaskRequest, request: Request) -> dict:
         raise RequestValidationError([{"type": "value_error", "loc": ("body", "search", "cities")}]) from exc
     except ActiveTaskExists as exc:
         raise ApiProblem("ACTIVE_TASK_EXISTS", "BOSS 仅允许一个活动采集任务。", 409) from exc
+    except CollectionRiskCooldownActive as exc:
+        raise ApiProblem("RISK_COOLDOWN_ACTIVE", str(exc), 409) from exc
     except CollectionExecutionActive as exc:
         raise ApiProblem("SEND_OR_COLLECTION_ACTIVE", "发送或采集任务尚未结束。", 409) from exc
 
@@ -113,6 +116,8 @@ def get_task(task_id: str, request: Request) -> dict:
 def run_task(task_id: str, request: Request) -> dict:
     try:
         return service(request).run(task_id)
+    except CollectionRiskCooldownActive as exc:
+        raise ApiProblem("RISK_COOLDOWN_ACTIVE", str(exc), 409) from exc
     except CollectionExecutionActive as exc:
         raise ApiProblem("COLLECTION_EXECUTION_ACTIVE", "已有采集执行仍在退出，请稍后重试。", 409) from exc
     except (KeyError, ValueError) as exc:
@@ -131,6 +136,8 @@ def pause_task(task_id: str, request: Request) -> dict:
 def continue_task(task_id: str, request: Request) -> dict:
     try:
         return service(request).run(task_id, continued=True)
+    except CollectionRiskCooldownActive as exc:
+        raise ApiProblem("RISK_COOLDOWN_ACTIVE", str(exc), 409) from exc
     except CollectionExecutionActive as exc:
         raise ApiProblem("COLLECTION_EXECUTION_ACTIVE", "原采集执行仍在退出，请稍后再继续。", 409) from exc
     except (KeyError, ValueError) as exc:

@@ -87,12 +87,16 @@ export function formatMonitorStatus(monitor: ChatRepliesState | null): string {
 }
 
 export function formatScanNotice(summary: ChatScanSummary): { type: 'success' | 'warning'; title: string } {
+  const autoRejectedCount = summary.auto_rejected_count ?? 0
+  const autoRejectedText = autoRejectedCount > 0
+    ? `，自动标记 ${autoRejectedCount} 岗为「被拒绝」`
+    : ''
   const ambiguousText = summary.ambiguous_companies.length
     ? `；以下公司存在多个跟进中岗位，已跳过自动流转：${summary.ambiguous_companies.join('、')}`
     : ''
   return {
     type: summary.ambiguous_companies.length ? 'warning' : 'success',
-    title: `已扫描 ${summary.scanned_count} 条会话，识别 ${summary.matched_replies} 条 HR 回复，自动流转 ${summary.transitioned_count} 岗至「沟通中」${ambiguousText}`,
+    title: `已扫描 ${summary.scanned_count} 条会话，识别 ${summary.matched_replies} 条 HR 回复，自动流转 ${summary.transitioned_count} 岗至「沟通中」${autoRejectedText}${ambiguousText}`,
   }
 }
 

@@ -18,6 +18,7 @@ _CONFLICT_SCAN_ERRORS = frozenset(
         "EXECUTION_ACTIVE",
         "MONITOR_MODE_DISABLED",
         "INVALID_CDP_URL",
+        "RISK_COOLDOWN_ACTIVE",
     }
 )
 

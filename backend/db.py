@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Iterator
 
 
-SCHEMA_VERSION = 11
-SCHEMA_TABLES = frozenset({
+SCHEMA_VERSION = 12
+V11_TABLES = frozenset({
     "candidate_fact_versions",
     "job_preference_versions",
     "resume_selection_versions",
@@ -31,7 +31,22 @@ SCHEMA_TABLES = frozenset({
     "send_steps",
     "job_followup_status_versions",
 })
-V11_TABLES = SCHEMA_TABLES
+SCHEMA_TABLES = V11_TABLES | frozenset({"job_chat_bindings"})
+
+V11_TO_V12_DDL = """
+CREATE TABLE job_chat_bindings (
+  job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE RESTRICT,
+  hr_name TEXT NOT NULL DEFAULT '',
+  hr_title TEXT NOT NULL DEFAULT '',
+  hr_active TEXT NOT NULL DEFAULT '',
+  encrypt_boss_id TEXT NOT NULL DEFAULT '',
+  observed_company TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'collection',
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_job_chat_bindings_hr ON job_chat_bindings(hr_name);
+CREATE INDEX idx_job_chat_bindings_boss ON job_chat_bindings(encrypt_boss_id);
+"""
 
 SCHEMA_DDL = """
 CREATE TABLE candidate_fact_versions (
@@ -354,7 +369,20 @@ CREATE TABLE job_followup_status_versions (
 );
 CREATE INDEX idx_followup_job_seq ON job_followup_status_versions(job_id,seq DESC);
 
-PRAGMA user_version = 11;
+CREATE TABLE job_chat_bindings (
+  job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE RESTRICT,
+  hr_name TEXT NOT NULL DEFAULT '',
+  hr_title TEXT NOT NULL DEFAULT '',
+  hr_active TEXT NOT NULL DEFAULT '',
+  encrypt_boss_id TEXT NOT NULL DEFAULT '',
+  observed_company TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'collection',
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_job_chat_bindings_hr ON job_chat_bindings(hr_name);
+CREATE INDEX idx_job_chat_bindings_boss ON job_chat_bindings(encrypt_boss_id);
+
+PRAGMA user_version = 12;
 """
 
 
@@ -411,6 +439,23 @@ def initialize_database(
                     if sql:
                         connection.execute(sql)
                 _insert_default_policy(connection)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise DatabaseSchemaError("SCHEMA_FOREIGN_KEY_INVALID")
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+            version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            tables = _tables(connection)
+        elif version == 11 and tables == V11_TABLES:
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                for statement in V11_TO_V12_DDL.split(";"):
+                    sql = statement.strip()
+                    if sql:
+                        connection.execute(sql)
+                connection.execute("PRAGMA user_version = 12")
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise DatabaseSchemaError("SCHEMA_FOREIGN_KEY_INVALID")
                 connection.execute("COMMIT")

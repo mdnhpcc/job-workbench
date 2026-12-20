@@ -27,6 +27,10 @@ class CollectionExecutionActive(ValueError):
     pass
 
 
+class CollectionRiskCooldownActive(RuntimeError):
+    pass
+
+
 class CollectionService:
     def __init__(
         self,
@@ -36,16 +40,32 @@ class CollectionService:
         shared_execution_lock=None,
         *,
         observability: RuntimeObservability | None = None,
+        risk_cooldown_store=None,
     ):
         self.repository = repository
         self.preparation = preparation
         self.observability = observability
-        self.runner = CollectionRunner(repository, preparation, connector_factory, observability=observability)
+        self.risk_cooldown_store = risk_cooldown_store
+        self.runner = CollectionRunner(
+            repository,
+            preparation,
+            connector_factory,
+            observability=observability,
+            risk_cooldown_store=risk_cooldown_store,
+        )
         self._execution_lock = threading.Lock()
         self._shared_execution_lock = shared_execution_lock or threading.Lock()
         self.send_repository = None
 
+    def _ensure_not_in_cooldown(self) -> None:
+        if self.risk_cooldown_store is None:
+            return
+        state = self.risk_cooldown_store.status()
+        if state.get("active"):
+            raise CollectionRiskCooldownActive(self.risk_cooldown_store.format_block_message(state))
+
     def create(self, request: CreateTaskRequest) -> dict:
+        self._ensure_not_in_cooldown()
         if not self._shared_execution_lock.acquire(blocking=False):
             raise CollectionExecutionActive("EXECUTION_ACTIVE")
         try:
@@ -68,6 +88,7 @@ class CollectionService:
             self._shared_execution_lock.release()
 
     def run(self, task_id: str, *, continued: bool = False) -> dict:
+        self._ensure_not_in_cooldown()
         if not self._shared_execution_lock.acquire(blocking=False):
             raise CollectionExecutionActive("COLLECTION_EXECUTION_ACTIVE")
         if not self._execution_lock.acquire(blocking=False):

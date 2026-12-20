@@ -52,6 +52,7 @@ const settings = ref<CollectionSettings>({
   refresh_encounter_interval: 5,
   skip_headhunter: false,
   skip_daily_or_hourly: false,
+  skip_inactive_hr: false,
 })
 const options = ref<SearchOptions>({
   accepted_types: [],

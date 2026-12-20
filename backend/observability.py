@@ -111,6 +111,12 @@ EVENT_WHITELISTS: dict[str, frozenset[str]] = {
             "closed_skipped_count",
             "item_count",
             "uncertain",
+            "script_check",
+            "js_error_type",
+            "js_line",
+            "js_column",
+            "cooldown_minutes",
+            "cooldown_until",
         }
     ),
 }

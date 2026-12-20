@@ -87,6 +87,16 @@ def test_normalization_does_not_hide_invalid_selection(kind):
         value["project_content_ids"]["P1"][-1] = "P2-1"
     if kind == "over_limit":
         frozen["limits"]["project_items"] = 2
+        before = deepcopy((frozen, value))
+        trimmed, _ = validate_resume_only(canonical_json(value), frozen, id_maps)
+        assert trimmed.project_content_ids["project"] == ["tech-a", "body-b"]
+        assert (frozen, value) == before
+        with pytest.raises(ContractError):
+            _validate_resume(
+                trimmed.model_copy(update={"project_content_ids": {"project": ["tech-a", "body-b", "body-a"]}}),
+                frozen,
+            )
+        return
     if kind == "unselected_parent":
         frozen["resume_selection"]["projects"][0]["fixed"] = False
         value["project_ids"] = []

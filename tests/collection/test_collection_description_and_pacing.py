@@ -94,6 +94,7 @@ def test_quota_settings_allow_caps_and_reject_out_of_range_at_creation(tmp_path,
         refresh_encounter_interval=5,
         skip_headhunter=False,
         skip_daily_or_hourly=False,
+        skip_inactive_hr=False,
     )
     assert defaults == CollectionSettings().model_dump()
     path = "/api/collection/tasks"
@@ -276,5 +277,10 @@ def test_native_pre_navigation_wait_stops_for_cancel_or_safety(monkeypatch, synt
             connector.list_batch(1, search())
         else:
             connector.detail("synthetic")
-    assert clock.now == .2
-    assert safety_checks == ([0] if stop_kind == "cancel" else [0, .2])
+    if stop_kind == "cancel":
+        assert clock.now == .2
+        assert safety_checks == [0]
+    else:
+        confirmed_at = .2 + connector._risk_confirm_delay
+        assert clock.now == pytest.approx(confirmed_at)
+        assert safety_checks == [0, .2, pytest.approx(confirmed_at)]

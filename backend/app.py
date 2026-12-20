@@ -38,6 +38,7 @@ from backend.reviews.service import ReviewService
 from backend.settings.connectivity import ChromeCdpStore, SendingPolicyStore
 from backend.settings.key_store import KeyStore
 from backend.settings.model_config import ModelProviderConfigStore
+from backend.settings.risk_cooldown import RiskCooldownStore
 from backend.settings.routes import router as settings_router
 from backend.settings.workspace_prefs import CompanyBlacklistStore, JobNotesStore
 from backend.materials.repository import MaterialRepository
@@ -77,6 +78,8 @@ async def lifespan(app: FastAPI):
     app.state.effective_boss_cdp_url = chrome_cdp_store.effective_url
     sending_policy_store = SendingPolicyStore(config.runtime_root)
     app.state.sending_policy_store = sending_policy_store
+    risk_cooldown_store = RiskCooldownStore(config.runtime_root)
+    app.state.risk_cooldown_store = risk_cooldown_store
     company_blacklist_store = CompanyBlacklistStore(config.runtime_root)
     app.state.company_blacklist_store = company_blacklist_store
     job_notes_store = JobNotesStore(config.runtime_root)
@@ -97,6 +100,7 @@ async def lifespan(app: FastAPI):
     collection_repository = CollectionRepository(config.database_path, blacklist_provider=company_blacklist_store.keywords)
     collection_repository.interrupt_orphaned_tasks()
     execution_lock = threading.Lock()
+    artifact_cleanup_lock = threading.Lock()
     app.state.collection_service = CollectionService(
         collection_repository,
         PreparationService(config.database_path),
@@ -105,6 +109,7 @@ async def lifespan(app: FastAPI):
         ),
         shared_execution_lock=execution_lock,
         observability=observability,
+        risk_cooldown_store=risk_cooldown_store,
     )
     review_repository = ReviewRepository(
         config.database_path,
@@ -118,11 +123,37 @@ async def lifespan(app: FastAPI):
     material_repository.interrupt_orphaned()
     observability.cleanup_stale_diagnostics(config.materials_root)
     material_adapter = DeepSeekMaterialAdapter(provider) if provider else (FixtureMaterialAdapter() if config.adapter_mode == "fixture" else DisabledMaterialAdapter())
-    app.state.material_service = MaterialService(material_repository, ResumeRenderer(materials_root=config.materials_root, template_path=config.project_root / "templates/resume_v1.html", browser=config.chromium_path, pdfinfo=config.pdfinfo_path, pdftoppm=config.pdftoppm_path, regular_font=config.regular_font_path, bold_font=config.bold_font_path), adapter=material_adapter, execution_lock=execution_lock, mode=config.adapter_mode, observability=observability)
+    app.state.material_service = MaterialService(
+        material_repository,
+        ResumeRenderer(
+            materials_root=config.materials_root,
+            template_path=config.project_root / "templates/resume_v1.html",
+            browser=config.chromium_path,
+            pdfinfo=config.pdfinfo_path,
+            pdftoppm=config.pdftoppm_path,
+            regular_font=config.regular_font_path,
+            bold_font=config.bold_font_path,
+        ),
+        adapter=material_adapter,
+        execution_lock=execution_lock,
+        artifact_cleanup_lock=artifact_cleanup_lock,
+        mode=config.adapter_mode,
+        observability=observability,
+    )
     send_repository = SendRepository(config.database_path)
     send_repository.interrupt_orphaned()
     send_connector = BossChatConnector(chrome_cdp_store.effective_url, policy_provider=sending_policy_store.read) if config.adapter_mode == "production" else (FixtureChatConnector(config.chromium_path, config.sending_fixture_path) if config.adapter_mode == "fixture" else DisabledChatConnector())
-    app.state.send_service = SendService(send_repository, app.state.material_service.renderer, send_connector, execution_lock, observability=observability, policy_store=sending_policy_store, adapter_mode=config.adapter_mode)
+    app.state.send_service = SendService(
+        send_repository,
+        app.state.material_service.renderer,
+        send_connector,
+        execution_lock,
+        artifact_cleanup_lock=artifact_cleanup_lock,
+        risk_cooldown_store=risk_cooldown_store,
+        observability=observability,
+        policy_store=sending_policy_store,
+        adapter_mode=config.adapter_mode,
+    )
     app.state.collection_service.send_repository = send_repository
     app.state.review_service.material_service = app.state.material_service
     chat_monitor_policy_store = ChatMonitorPolicyStore(config.runtime_root)
@@ -140,6 +171,7 @@ async def lifespan(app: FastAPI):
         send_repository,
         execution_lock,
         sending_policy_store=sending_policy_store,
+        risk_cooldown_store=risk_cooldown_store,
         adapter_mode=config.adapter_mode,
         observability=observability,
     )

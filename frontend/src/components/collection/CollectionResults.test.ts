@@ -121,7 +121,7 @@ describe('collection result and quota controls', () => {
     const defaults: CollectionSettings = {
       max_batches_per_combo: 5, delay_multiplier: 1.5, daily_list_limit: 60, daily_detail_limit: 150,
       refresh_existing_jobs: false, refresh_encounter_interval: 5,
-      skip_headhunter: false, skip_daily_or_hourly: false,
+      skip_headhunter: false, skip_daily_or_hourly: false, skip_inactive_hr: false,
     }
     const search: SearchSnapshot = {
       filter_version: 2, keywords: ['合成关键词'], cities: ['广州'], accepted_types: ['full_time'],

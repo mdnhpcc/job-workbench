@@ -11,7 +11,7 @@ from urllib.parse import urljoin, urlsplit
 
 from backend.db import connect
 from backend.sending.boss_connector import SAFETY, validate_loopback_cdp
-from backend.sending.connector import BeforeActionFailure
+from backend.sending.connector import BeforeActionFailure, normalize
 from backend.sending.native_boss_cdp import (
     NODE_ENV_ERROR_CODES,
     BossCdpDisconnectedError,
@@ -100,7 +100,7 @@ _BODY_TEXT_JS = r"""() => {
 
 _ROW_COUNT_JS = "(selector) => document.querySelectorAll(selector).length"
 
-_CHAT_EXTRACT_JS = """(selector) => {
+_CHAT_EXTRACT_JS = r"""(selector) => {
   const nodes = Array.from(document.querySelectorAll(selector));
   const nodeSet = new Set(nodes);
   const topNodes = nodes.filter(row => {
@@ -111,6 +111,97 @@ _CHAT_EXTRACT_JS = """(selector) => {
     }
     return true;
   });
+  const parseNonNegInt = v => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      return v >= 0 ? Math.trunc(v) : 0;
+    }
+    if (typeof v === 'string') {
+      const m = v.trim().match(/\d+/);
+      if (m) return Math.max(0, Number.parseInt(m[0], 10));
+    }
+    return 0;
+  };
+  const cleanId = v => {
+    if (typeof v === 'string') return v.trim();
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    return '';
+  };
+  const extractJobIdFromHref = href => {
+    const m = String(href || '').match(/\/job_detail\/([^/?#]+?)(?:\.html)?(?:[?#]|$)/i);
+    return m ? m[1].trim() : '';
+  };
+  const isVisibleEl = el => {
+    if (!el || el.nodeType !== 1) return false;
+    for (let node = el; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (
+        node.hidden ||
+        node.getAttribute('aria-hidden') === 'true' ||
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.visibility === 'collapse' ||
+        Number(style.opacity) === 0
+      ) {
+        return false;
+      }
+    }
+    return el.getClientRects().length > 0;
+  };
+  const jobIdKeys = ['encryptJobId', 'encrypt_job_id', 'jobId', 'jid'];
+  const bossIdKeys = ['encryptBossId', 'encrypt_boss_id', 'bossId', 'encryptUid', 'uid'];
+  const scanVueIds = root => {
+    let foundJobId = '';
+    let foundBossId = '';
+    if (!root || typeof root !== 'object') return { foundJobId, foundBossId };
+    const visited = new WeakSet();
+    const queue = [{ obj: root, depth: 0 }];
+    let visits = 0;
+    const maxVisits = 40;
+    const maxDepth = 3;
+    while (queue.length > 0 && visits < maxVisits && (!foundJobId || !foundBossId)) {
+      const { obj, depth } = queue.shift();
+      if (!obj || typeof obj !== 'object' || visited.has(obj)) continue;
+      visited.add(obj);
+      visits += 1;
+      for (const key of jobIdKeys) {
+        if (foundJobId) break;
+        try {
+          const val = cleanId(obj[key]);
+          if (val) foundJobId = val;
+        } catch {}
+      }
+      for (const key of bossIdKeys) {
+        if (foundBossId) break;
+        try {
+          const val = cleanId(obj[key]);
+          if (val) foundBossId = val;
+        } catch {}
+      }
+      if (depth >= maxDepth || (foundJobId && foundBossId)) continue;
+      const priorityNested = ['item', 'data', 'chat', 'source', 'friend', 'boss', 'job', 'jobInfo', 'bossInfo', '$props', '_props'];
+      const keys = new Set(priorityNested);
+      try {
+        for (const k of Object.keys(obj)) {
+          if (k.startsWith('$') || k.startsWith('_') || k === 'parent' || k === '$parent' || k === '$root' || k === '$el') continue;
+          keys.add(k);
+        }
+      } catch {}
+      for (const k of keys) {
+        if (visits + queue.length >= maxVisits * 2) break;
+        try {
+          const child = obj[k];
+          if (child && typeof child === 'object' && !Array.isArray(child) && !(child instanceof Node) && !visited.has(child)) {
+            queue.push({ obj: child, depth: depth + 1 });
+          }
+        } catch {}
+      }
+    }
+    return { foundJobId, foundBossId };
+  };
+  const excludedBadgeSel = '.status-badge, .own-status, .read-status, .msg-status, .message-status, [data-own-badge]';
+  const unreadDotSel = '.unread-count, .badge-count, .notice-badge, [class*="unread-num"], [class*="unread"], .figure .badge, .badge';
+  const numericBadgeSel = '[class*="badge"]';
+
   return topNodes.map(row => {
     const safeText = el => (el ? (el.innerText || el.textContent || '').trim() : '');
     const pickText = selectors => {
@@ -130,7 +221,7 @@ _CHAT_EXTRACT_JS = """(selector) => {
 
     let vueRoot = null;
     try {
-      vueRoot = row.__vue__ || null;
+      vueRoot = row.__vue__ || row.__vueParentComponent?.proxy || null;
     } catch {
       vueRoot = null;
     }
@@ -150,10 +241,9 @@ _CHAT_EXTRACT_JS = """(selector) => {
       vueRoot?.bossName,
       vueItem?.name,
       vueItem?.bossName,
-      pickText(['.name', '.boss-name', '.geek-name', '[data-hr-name]']),
-      nameBoxHr,
-      ''
-    )).trim();
+      pickText(['.name-text', '.name', '.boss-name', '.geek-name', '[data-hr-name]']),
+      nameBoxHr
+    ) ?? '').trim();
 
     const company = String(firstDefined(
       row.dataset.company,
@@ -162,9 +252,8 @@ _CHAT_EXTRACT_JS = """(selector) => {
       vueItem?.brandName,
       vueItem?.companyName,
       pickText(['.company', '.company-name', '.brand-name', '[data-company]']),
-      nameBoxCompany,
-      ''
-    )).trim();
+      nameBoxCompany
+    ) ?? '').trim();
 
     const jobTitle = String(firstDefined(
       row.dataset.jobTitle,
@@ -173,9 +262,8 @@ _CHAT_EXTRACT_JS = """(selector) => {
       vueRoot?.positionName,
       vueItem?.jobName,
       vueItem?.positionName,
-      pickText(['.job-title', '.position-name', '.job-name', '[data-job-title]']),
-      ''
-    )).trim();
+      pickText(['.job-title', '.position-name', '.job-name', '[data-job-title]'])
+    ) ?? '').trim();
 
     const latestMessage = String(firstDefined(
       row.dataset.latestMessage,
@@ -185,9 +273,8 @@ _CHAT_EXTRACT_JS = """(selector) => {
       vueItem?.lastMsg,
       vueItem?.lastMessage,
       vueItem?.latestMessage,
-      pickText(['.last-msg', '.msg-text', '.last-message', '.chat-msg', '[data-latest-message]']),
-      ''
-    )).trim();
+      pickText(['.last-msg-text', '.last-msg', '.msg-text', '.last-message', '.chat-msg', '[data-latest-message]'])
+    ) ?? '').trim();
 
     const timeText = String(firstDefined(
       row.dataset.time,
@@ -195,48 +282,55 @@ _CHAT_EXTRACT_JS = """(selector) => {
       vueRoot?.lastTime,
       vueItem?.timeText,
       vueItem?.lastTime,
-      pickText(['.time', '.time-text', '.chat-time']),
-      ''
-    )).trim();
+      pickText(['.time', '.time-text', '.chat-time'])
+    ) ?? '').trim();
 
-    const pickUnreadCountText = selectors => {
-      for (const sel of selectors) {
-        for (const el of row.querySelectorAll(sel)) {
-          if (el.matches('.status-badge, .own-status, .read-status, .msg-status, .message-status, [data-own-badge]')) {
-            continue;
-          }
-          const t = safeText(el);
-          const m = t.match(/\\d+/);
-          if (m && Number.parseInt(m[0], 10) > 0) return m[0];
-        }
-      }
-      return '';
-    };
-    const rawUnread = firstDefined(
-      vueRoot?.unreadCount,
-      vueRoot?.unread,
-      vueItem?.unreadCount,
-      vueItem?.unread,
-      row.dataset.unreadCount,
-      row.dataset.unread,
-      pickUnreadCountText([
-        '.figure .badge',
-        '.unread-count',
-        '[class*="unread-num"]',
-        '.notice-badge',
-        '.badge-count',
-        '.badge',
-        '.unread',
-        '[class*="badge"]',
-      ])
+    // Never short-circuit DOM unread detection when vueRoot?.unreadCount === 0
+    const vueUnread = Math.max(
+      parseNonNegInt(vueRoot?.unreadCount),
+      parseNonNegInt(vueRoot?.unread),
+      parseNonNegInt(vueRoot?.unreadMsgCount),
+      parseNonNegInt(vueRoot?.newMsgCount),
+      parseNonNegInt(vueItem?.unreadCount),
+      parseNonNegInt(vueItem?.unread),
+      parseNonNegInt(vueItem?.unreadMsgCount),
+      parseNonNegInt(vueItem?.newMsgCount),
     );
-    let unreadCount = 0;
-    if (typeof rawUnread === 'number' && Number.isFinite(rawUnread)) {
-      unreadCount = Math.max(0, Math.trunc(rawUnread));
-    } else if (typeof rawUnread === 'string') {
-      const match = rawUnread.match(/\\d+/);
-      if (match) unreadCount = Math.max(0, Number.parseInt(match[0], 10));
+    const dataUnread = Math.max(
+      parseNonNegInt(row.dataset.unreadCount),
+      parseNonNegInt(row.dataset.unread),
+    );
+    let domUnread = 0;
+    let domHasDot = false;
+    const seenUnreadEls = new Set();
+    const inspectUnreadEl = (el, allowPureDot) => {
+      if (!el || seenUnreadEls.has(el)) return;
+      seenUnreadEls.add(el);
+      if (el.matches(excludedBadgeSel) || el.closest(excludedBadgeSel)) return;
+      if (!isVisibleEl(el)) return;
+      const t = safeText(el);
+      if (/^0+$/.test(t)) return;
+      const m = t.match(/\d+/);
+      if (m) {
+        const n = Number.parseInt(m[0], 10);
+        if (n > 0) {
+          domUnread = Math.max(domUnread, n);
+          if (t.includes('+')) domHasDot = true;
+        }
+        return;
+      }
+      if (allowPureDot && (t === '' || t.includes('+'))) {
+        domHasDot = true;
+      }
+    };
+    for (const el of row.querySelectorAll(unreadDotSel)) {
+      inspectUnreadEl(el, true);
     }
+    for (const el of row.querySelectorAll(numericBadgeSel)) {
+      inspectUnreadEl(el, false);
+    }
+    const unreadCount = Math.max(vueUnread, dataUnread, domUnread, domHasDot ? 1 : 0);
+    const hasUnread = unreadCount > 0 || domHasDot;
 
     const vueLastIsSelf = firstDefined(
       vueRoot?.lastIsSelf,
@@ -265,18 +359,34 @@ _CHAT_EXTRACT_JS = """(selector) => {
       '.read-status',
       '[data-own-badge]',
     ]);
-    const ownPrefixRe = /^(?:\\[\\s*(?:送达|已读|未读|发送中|发送成功)\\s*\\]|(?:送达|已读|未读|发送中|发送成功)(?:\\s|$))/;
+    const ownPrefixRe = /^(?:\[\s*(?:送达|已读|未读|发送中|发送成功)\s*\]|(?:送达|已读|未读|发送中|发送成功)(?:\s|$))/;
     const hasLoadingSpinner = Boolean(
       row.matches('.status-loading, [class*="loading"], [class*="spinner"]') ||
       row.querySelector('.status-loading, [class*="loading"], [class*="spinner"]')
     );
     const hasOwnStatusBadge = (
       row.dataset.ownStatusBadge === 'true' ||
-      Boolean(row.querySelector('.status-badge.own, .own-status, .msg-status, .read-status, [data-own-badge]')) ||
+      Boolean(row.querySelector('.message-status.status-read, .message-status.status-delivery, .status-read, .status-delivery, .status-badge.own, .own-status, .msg-status, .read-status, [data-own-badge]')) ||
       hasLoadingSpinner ||
-      /^(?:\\[\\s*)?(?:已读|未读|送达|发送中|发送成功)(?:\\s*\\])?$/.test(statusText) ||
+      /^(?:\[\s*)?(?:已读|未读|送达|发送中|发送成功)(?:\s*\])?$/.test(statusText) ||
       ownPrefixRe.test(latestMessage)
     );
+
+    const jobDetailLink = row.querySelector('a[href*="/job_detail/"]');
+    const vueIds = scanVueIds(vueRoot);
+    const encryptJobId = String(firstDefined(
+      cleanId(row.dataset.encryptJobId),
+      cleanId(row.dataset.jobId),
+      cleanId(row.dataset.jid),
+      extractJobIdFromHref(jobDetailLink?.getAttribute('href')),
+      extractJobIdFromHref(row.getAttribute('href')),
+      vueIds.foundJobId
+    ) ?? '').trim();
+    const encryptBossId = String(firstDefined(
+      cleanId(row.dataset.encryptBossId),
+      cleanId(row.dataset.bossId),
+      vueIds.foundBossId
+    ) ?? '').trim();
 
     const rawHref = String(firstDefined(
       row.getAttribute('href'),
@@ -284,9 +394,8 @@ _CHAT_EXTRACT_JS = """(selector) => {
       row.dataset.href,
       row.querySelector('a[href]')?.getAttribute('href'),
       vueRoot?.chatUrl,
-      vueItem?.chatUrl,
-      ''
-    )).trim();
+      vueItem?.chatUrl
+    ) ?? '').trim();
 
     return {
       hr_name: hrName,
@@ -296,18 +405,36 @@ _CHAT_EXTRACT_JS = """(selector) => {
       has_own_status_badge: Boolean(hasOwnStatusBadge),
       last_is_self: Boolean(lastIsSelf),
       unread_count: unreadCount,
+      has_unread: Boolean(hasUnread),
+      encrypt_job_id: encryptJobId,
+      encrypt_boss_id: encryptBossId,
       time_text: timeText,
       raw_href: rawHref,
     };
   });
 }"""
 
-_VUE_CHAT_LIST_EXTRACT_JS = """() => {
+_VUE_CHAT_LIST_EXTRACT_JS = r"""() => {
   const firstDefined = (...vals) => {
     for (const v of vals) {
       if (v !== undefined && v !== null && v !== '') return v;
     }
     return undefined;
+  };
+  const parseNonNegInt = v => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      return v >= 0 ? Math.trunc(v) : 0;
+    }
+    if (typeof v === 'string') {
+      const m = v.trim().match(/\d+/);
+      if (m) return Math.max(0, Number.parseInt(m[0], 10));
+    }
+    return 0;
+  };
+  const cleanId = v => {
+    if (typeof v === 'string') return v.trim();
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    return '';
   };
   const listProps = ['list$', 'friendList', 'chatList', 'userList', 'geekList', 'sessionList', 'list'];
   const hosts = document.querySelectorAll('.user-list, .chat-list, .chat-user, .chat-wrap, .main-wrap, #wrap, #app, [data-vue-chat-list]');
@@ -318,25 +445,44 @@ _VUE_CHAT_LIST_EXTRACT_JS = """() => {
       if (!raw || typeof raw !== 'object') continue;
       const item = raw.item || raw.data || raw.chat || raw;
       if (!item || typeof item !== 'object') continue;
-      const company = String(firstDefined(item.brandName, item.companyName, item.company, '')).trim();
-      const jobTitle = String(firstDefined(item.jobName, item.positionName, item.jobTitle, '')).trim();
-      const latestMessage = String(firstDefined(item.lastMsg, item.lastMessage, item.latestMessage, '')).trim();
-      const hrName = String(firstDefined(item.name, item.bossName, item.hrName, '')).trim();
-      if (!company && !latestMessage && !hrName) continue;
-      const rawUnread = firstDefined(item.unreadCount, item.unread, 0);
-      let unreadCount = 0;
-      if (typeof rawUnread === 'number' && Number.isFinite(rawUnread)) {
-        unreadCount = Math.max(0, Math.trunc(rawUnread));
-      } else if (typeof rawUnread === 'string') {
-        const m = rawUnread.match(/\\d+/);
-        if (m) unreadCount = Math.max(0, Number.parseInt(m[0], 10));
-      }
-      const lastIsSelf = Boolean(firstDefined(item.lastIsSelf, item.isSelf, false));
-      const statusText = String(firstDefined(item.lastMsgStatusText, item.statusText, '')).trim();
-      const ownPrefixRe = /^(?:\\[\\s*(?:送达|已读|未读|发送中|发送成功)\\s*\\]|(?:送达|已读|未读|发送中|发送成功)(?:\\s|$))/;
+      const company = String(firstDefined(item.brandName, item.companyName, item.company, raw.brandName, raw.companyName) ?? '').trim();
+      const jobTitle = String(firstDefined(item.jobName, item.positionName, item.jobTitle, raw.jobName, raw.positionName) ?? '').trim();
+      const latestMessage = String(firstDefined(item.lastMsg, item.lastMessage, item.latestMessage, raw.lastMsg, raw.lastMessage) ?? '').trim();
+      const hrName = String(firstDefined(item.name, item.bossName, item.hrName, raw.name, raw.bossName) ?? '').trim();
+      const encryptJobId = cleanId(firstDefined(
+        item.encryptJobId, item.encrypt_job_id, item.jobId, item.jid,
+        item.jobInfo?.encryptJobId, item.jobInfo?.jobId,
+        raw.encryptJobId, raw.encrypt_job_id, raw.jobId, raw.jid
+      ));
+      const encryptBossId = cleanId(firstDefined(
+        item.encryptBossId, item.encrypt_boss_id, item.bossId, item.encryptUid, item.uid,
+        item.bossInfo?.encryptBossId, item.bossInfo?.bossId,
+        raw.encryptBossId, raw.encrypt_boss_id, raw.bossId, raw.encryptUid, raw.uid
+      ));
+      if (!company && !latestMessage && !hrName && !encryptJobId && !encryptBossId) continue;
+      const unreadCount = Math.max(
+        parseNonNegInt(item.unreadCount),
+        parseNonNegInt(item.unread),
+        parseNonNegInt(item.unreadMsgCount),
+        parseNonNegInt(item.newMsgCount),
+        parseNonNegInt(raw.unreadCount),
+        parseNonNegInt(raw.unread),
+        parseNonNegInt(raw.unreadMsgCount),
+        parseNonNegInt(raw.newMsgCount),
+      );
+      const hasUnread = unreadCount > 0 || Boolean(item.hasUnread || raw.hasUnread);
+      const lastIsSelf = Boolean(firstDefined(item.lastIsSelf, item.isSelf, raw.lastIsSelf, raw.isSelf, false));
+      const statusText = String(firstDefined(item.lastMsgStatusText, item.statusText, raw.lastMsgStatusText, raw.statusText) ?? '').trim();
+      const statusClassMeta = String(firstDefined(
+        item.statusClass, item.msgStatusClass, item.messageStatusClass, item.lastMsgStatusClass,
+        item.lastMsgStatus, raw.statusClass, raw.lastMsgStatus
+      ) ?? '').trim();
+      const ownPrefixRe = /^(?:\[\s*(?:送达|已读|未读|发送中|发送成功)\s*\]|(?:送达|已读|未读|发送中|发送成功)(?:\s|$))/;
       const hasOwnStatusBadge = Boolean(
         item.hasOwnStatusBadge ||
-        /^(?:\\[\\s*)?(?:已读|未读|送达|发送中|发送成功)(?:\\s*\\])?$/.test(statusText) ||
+        raw.hasOwnStatusBadge ||
+        /(?:status-read|status-delivery)/i.test(statusClassMeta) ||
+        /^(?:\[\s*)?(?:已读|未读|送达|发送中|发送成功)(?:\s*\])?$/.test(statusText) ||
         ownPrefixRe.test(latestMessage)
       );
       out.push({
@@ -347,8 +493,11 @@ _VUE_CHAT_LIST_EXTRACT_JS = """() => {
         has_own_status_badge: hasOwnStatusBadge,
         last_is_self: lastIsSelf,
         unread_count: unreadCount,
-        time_text: String(firstDefined(item.timeText, item.lastTime, '')).trim(),
-        raw_href: String(firstDefined(item.chatUrl, item.href, '')).trim(),
+        has_unread: hasUnread,
+        encrypt_job_id: encryptJobId,
+        encrypt_boss_id: encryptBossId,
+        time_text: String(firstDefined(item.timeText, item.lastTime, raw.timeText, raw.lastTime) ?? '').trim(),
+        raw_href: String(firstDefined(item.chatUrl, item.href, raw.chatUrl, raw.href) ?? '').trim(),
       });
     }
     return out;
@@ -356,28 +505,191 @@ _VUE_CHAT_LIST_EXTRACT_JS = """() => {
   for (const host of hosts) {
     if (seenHosts.has(host)) continue;
     seenHosts.add(host);
-    let vm = null;
+    const vmCandidates = [];
     try {
-      vm = host.__vue__ || null;
-    } catch {
-      vm = null;
-    }
-    if (!vm || typeof vm !== 'object') continue;
-    for (const prop of listProps) {
-      let arr = null;
-      try {
-        arr = vm[prop];
-      } catch {
-        arr = null;
+      if (host.__vue__ && typeof host.__vue__ === 'object') vmCandidates.push(host.__vue__);
+    } catch {}
+    try {
+      const comp = host.__vueParentComponent;
+      if (comp && typeof comp === 'object') {
+        if (comp.proxy && typeof comp.proxy === 'object') vmCandidates.push(comp.proxy);
+        if (comp.setupState && typeof comp.setupState === 'object') vmCandidates.push(comp.setupState);
       }
-      if (Array.isArray(arr) && arr.length > 0) {
-        const extracted = extractFromArray(arr);
-        if (extracted.length > 0) return extracted;
+    } catch {}
+    for (const vm of vmCandidates) {
+      for (const prop of listProps) {
+        let arr = null;
+        try {
+          arr = vm[prop];
+        } catch {
+          arr = null;
+        }
+        if (Array.isArray(arr) && arr.length > 0) {
+          const extracted = extractFromArray(arr);
+          if (extracted.length > 0) return extracted;
+        }
       }
     }
   }
   return [];
 }"""
+
+
+def _parse_nonneg_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _coerce_raw_row(item: dict[str, Any]) -> dict[str, Any]:
+    unread_count = _parse_nonneg_int(item.get("unread_count"))
+    has_unread = bool(item.get("has_unread")) or unread_count > 0
+    if has_unread and unread_count == 0:
+        unread_count = 1
+    return {
+        "hr_name": str(item.get("hr_name") or "").strip(),
+        "company": str(item.get("company") or "").strip(),
+        "job_title": str(item.get("job_title") or "").strip(),
+        "latest_message": str(item.get("latest_message") or "").strip(),
+        "has_own_status_badge": bool(item.get("has_own_status_badge")),
+        "last_is_self": bool(item.get("last_is_self")),
+        "unread_count": unread_count,
+        "has_unread": has_unread,
+        "encrypt_job_id": str(item.get("encrypt_job_id") or "").strip(),
+        "encrypt_boss_id": str(item.get("encrypt_boss_id") or "").strip(),
+        "time_text": str(item.get("time_text") or "").strip(),
+        "raw_href": str(item.get("raw_href") or "").strip(),
+        "chat_url": str(item.get("chat_url") or "").strip(),
+    }
+
+
+def _row_is_empty(row: dict[str, Any]) -> bool:
+    return not (
+        row["hr_name"]
+        or row["company"]
+        or row["job_title"]
+        or row["latest_message"]
+        or row["encrypt_job_id"]
+        or row["encrypt_boss_id"]
+        or row["unread_count"] > 0
+        or row["has_unread"]
+    )
+
+
+def _rows_conflict_on_ids(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if a["encrypt_job_id"] and b["encrypt_job_id"] and a["encrypt_job_id"] != b["encrypt_job_id"]:
+        return True
+    if a["encrypt_boss_id"] and b["encrypt_boss_id"] and a["encrypt_boss_id"] != b["encrypt_boss_id"]:
+        return True
+    return False
+
+
+def _find_merge_target_index(merged: list[dict[str, Any]], incoming: dict[str, Any]) -> int | None:
+    in_job = incoming["encrypt_job_id"]
+    in_boss = incoming["encrypt_boss_id"]
+    in_company = normalize(incoming["company"])
+    in_hr = normalize(incoming["hr_name"])
+    in_title = normalize(incoming["job_title"])
+
+    # 1. Exact encrypt_job_id match
+    if in_job:
+        for idx, cur in enumerate(merged):
+            if cur["encrypt_job_id"] == in_job:
+                return idx
+
+    # 2. Exact encrypt_boss_id match (without conflicting job_id / job_title)
+    if in_boss:
+        for idx, cur in enumerate(merged):
+            if cur["encrypt_boss_id"] != in_boss:
+                continue
+            if cur["encrypt_job_id"] and in_job and cur["encrypt_job_id"] != in_job:
+                continue
+            cur_title = normalize(cur["job_title"])
+            if cur_title and in_title and cur_title != in_title:
+                continue
+            return idx
+
+    # 3. (company, hr_name, job_title) match — skip when both company and hr_name are empty
+    if not in_company and not in_hr:
+        return None
+
+    for idx, cur in enumerate(merged):
+        if _rows_conflict_on_ids(cur, incoming):
+            continue
+        if (
+            normalize(cur["company"]) == in_company
+            and normalize(cur["hr_name"]) == in_hr
+            and normalize(cur["job_title"]) == in_title
+        ):
+            return idx
+
+    # Complement match when DOM omits job_title (or Vue omits job_title) for the same (company, hr_name)
+    if in_company and in_hr:
+        for idx, cur in enumerate(merged):
+            if _rows_conflict_on_ids(cur, incoming):
+                continue
+            cur_title = normalize(cur["job_title"])
+            if (
+                normalize(cur["company"]) == in_company
+                and normalize(cur["hr_name"]) == in_hr
+                and (not cur_title or not in_title)
+            ):
+                return idx
+
+    return None
+
+
+def _merge_row_pair(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for field in (
+        "hr_name",
+        "company",
+        "job_title",
+        "latest_message",
+        "encrypt_job_id",
+        "encrypt_boss_id",
+        "time_text",
+        "raw_href",
+        "chat_url",
+    ):
+        if not merged[field] and incoming[field]:
+            merged[field] = incoming[field]
+    merged["unread_count"] = max(merged["unread_count"], incoming["unread_count"])
+    merged["has_unread"] = bool(merged["has_unread"] or incoming["has_unread"] or merged["unread_count"] > 0)
+    if merged["has_unread"] and merged["unread_count"] == 0:
+        merged["unread_count"] = 1
+    merged["has_own_status_badge"] = bool(merged["has_own_status_badge"] or incoming["has_own_status_badge"])
+    merged["last_is_self"] = bool(merged["last_is_self"] or incoming["last_is_self"])
+    return merged
+
+
+def _merge_scanned_rows(
+    dom_rows: list[dict[str, Any]],
+    vue_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge visible DOM rows with full Vue session list rows to break virtual-scroll truncation."""
+    merged: list[dict[str, Any]] = []
+    for raw in dom_rows or []:
+        if not isinstance(raw, dict):
+            continue
+        row = _coerce_raw_row(raw)
+        if _row_is_empty(row):
+            continue
+        merged.append(row)
+
+    for raw in vue_rows or []:
+        if not isinstance(raw, dict):
+            continue
+        row = _coerce_raw_row(raw)
+        if _row_is_empty(row):
+            continue
+        target_idx = _find_merge_target_index(merged, row)
+        if target_idx is None:
+            merged.append(row)
+        else:
+            merged[target_idx] = _merge_row_pair(merged[target_idx], row)
+    return merged
 
 
 class ChatScanSafetyStop(RuntimeError):
@@ -433,6 +745,9 @@ class FixtureChatScanner:
                         "job_title": title,
                         "latest_message": f"您好，我们团队对您的经历很匹配，方便聊聊「{title}」的近期安排吗？",
                         "unread_count": 1,
+                        "has_unread": True,
+                        "encrypt_job_id": "",
+                        "encrypt_boss_id": "",
                         "has_own_status_badge": False,
                         "last_is_self": False,
                         "time_text": "刚刚",
@@ -651,20 +966,22 @@ class BossChatScanner:
                     self._check_safety(client)
 
                 self._check_safety(client)
-                current_url, raw_rows = client.evaluate(_CHAT_EXTRACT_JS, [CHAT_ROW_SELECTOR], timeout_ms=5000)
-                if not isinstance(raw_rows, list):
-                    raw_rows = []
-                if not self._has_meaningful_rows(raw_rows):
-                    vue_rows = self._extract_vue_rows(client)
-                    if self._has_meaningful_rows(vue_rows):
-                        raw_rows = vue_rows
+                current_url, dom_rows = client.evaluate(_CHAT_EXTRACT_JS, [CHAT_ROW_SELECTOR], timeout_ms=5000)
+                if not isinstance(dom_rows, list):
+                    dom_rows = []
+                vue_rows = self._extract_vue_rows(client)
+                raw_rows = _merge_scanned_rows(dom_rows, vue_rows)
 
                 effective_url = str(current_url or client.current_url or target_url)
                 normalized_rows: list[dict[str, Any]] = []
                 for item in raw_rows:
                     if not isinstance(item, dict):
                         continue
-                    raw_href = str(item.get("raw_href") or "")
+                    raw_href = str(item.get("raw_href") or item.get("chat_url") or "")
+                    unread_count = _parse_nonneg_int(item.get("unread_count"))
+                    has_unread = bool(item.get("has_unread")) or unread_count > 0
+                    if has_unread and unread_count == 0:
+                        unread_count = 1
                     normalized_rows.append(
                         {
                             "hr_name": str(item.get("hr_name") or "").strip(),
@@ -673,7 +990,10 @@ class BossChatScanner:
                             "latest_message": str(item.get("latest_message") or "").strip(),
                             "has_own_status_badge": bool(item.get("has_own_status_badge")),
                             "last_is_self": bool(item.get("last_is_self")),
-                            "unread_count": max(0, int(item.get("unread_count") or 0)),
+                            "unread_count": unread_count,
+                            "has_unread": has_unread,
+                            "encrypt_job_id": str(item.get("encrypt_job_id") or "").strip(),
+                            "encrypt_boss_id": str(item.get("encrypt_boss_id") or "").strip(),
                             "time_text": str(item.get("time_text") or "").strip(),
                             "chat_url": self._normalize_chat_url(effective_url, raw_href),
                         }

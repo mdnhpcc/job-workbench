@@ -5,11 +5,13 @@ from typing import Any
 
 from backend.materials.prompts import CONTRACT_VERSION, INPUT_SCHEMA_VERSION, OUTPUT_SCHEMA_VERSION, SYSTEM_PROMPT_SHA256, TEMPLATE_VERSION, VALIDATION_VERSION
 from backend.profiles.limits import (
+    CANDIDATE_ENTRY_MIN_ITEMS,
     MAX_SELECTION_PROJECT_ITEMS,
     MAX_SELECTION_PROJECTS,
     MAX_SELECTION_SKILLS,
     MAX_SELECTION_WORK_ITEMS,
 )
+from backend.profiles.schemas import active_resume_selection, effective_fixed_min_items
 from backend.reviews.input_builder import candidate_fact_entries, ordered_json
 
 SHANGHAI = timezone(timedelta(hours=8))
@@ -166,7 +168,17 @@ def resume_fact_entries(
     from backend.materials.contract import effective_project_item_limit, work_bucket_limits
 
     facts = frozen.get("candidate_facts") or {}
-    selection = frozen.get("resume_selection") or {}
+    raw_selection = frozen.get("resume_selection") or {}
+    selection = active_resume_selection(raw_selection, facts)
+    disabled_work_gids: dict[str, set[str]] = {
+        str(w["id"]): {
+            str(gs["id"])
+            for gs in (w.get("group_selections") or [])
+            if isinstance(gs, dict) and gs.get("id") and gs.get("enabled", True) is False
+        }
+        for w in (raw_selection.get("work_experiences") or [])
+        if isinstance(w, dict) and w.get("id")
+    }
     limits = frozen.get("limits") or {}
     tech_stacks = frozen.get("template_project_tech_stack_ids") or {}
 
@@ -237,6 +249,7 @@ def resume_fact_entries(
                 if cuid:
                     _register(f"{psid}-{c_idx}", cuid, text=str(child.get("text") or ""), parent_short_id=psid)
             continue
+        proj_is_fixed = bool(psel.get("fixed"))
         child_rows = []
         for c_idx, child in enumerate(parent.get("content") or [], start=1):
             csid = f"{psid}-{c_idx}"
@@ -245,19 +258,25 @@ def resume_fact_entries(
             if cuid:
                 _register(csid, cuid, text=ctext, parent_short_id=psid)
             if cuid in selectable_cids:
+                if cuid in fixed_cids:
+                    item_role = "固定必选" if proj_is_fixed else "入选该项时必带"
+                else:
+                    item_role = "候选"
                 child_rows.append({
                     "id": csid,
-                    "role": "固定必选" if cuid in fixed_cids else "候选",
+                    "role": item_role,
                     "text": ctext,
                 })
+        p_limit = effective_project_item_limit(frozen, puid)
         entry: dict[str, Any] = {
             "id": psid,
-            "role": "固定必选" if psel.get("fixed") else "候选",
+            "role": "固定必选" if proj_is_fixed else "候选",
             "name": pname,
             "time": str(parent.get("time") or ""),
-            "limit": effective_project_item_limit(frozen, puid),
-            "items": child_rows,
         }
+        if p_limit < len(child_rows):
+            entry["limit"] = p_limit
+        entry["items"] = child_rows
         if parent.get("role"):
             entry["parent_role"] = str(parent["role"])
         if parent.get("tech_stack"):
@@ -288,16 +307,18 @@ def resume_fact_entries(
         from backend.materials.project_order import chronological_work_group_order
 
         ov_limit, group_limits, per_bucket_mode = work_bucket_limits(frozen, wuid)
+        disabled_gids = disabled_work_gids.get(wuid) or set()
         raw_groups = {
             str(g["id"]): g
             for g in (parent.get("groups") or [])
-            if isinstance(g, dict) and g.get("id") and g.get("title_kind") == "content"
+            if isinstance(g, dict) and g.get("id") and g.get("title_kind") == "content" and str(g["id"]) not in disabled_gids
         }
         chrono_ids = [gid for gid in chronological_work_group_order(parent) if gid in raw_groups]
         groups_by_id = {gid: raw_groups[gid] for gid in chrono_ids}
         group_sels = {g["id"]: g for g in (wsel.get("group_selections") or [])}
         order_mode = selection.get("work_subproject_order_mode") or "chronological"
         chrono_ranks = {gid: idx for idx, gid in enumerate(chrono_ids)}
+        work_is_fixed = bool(wsel.get("fixed"))
         ranked_child_rows: list[tuple[int, int, dict[str, Any]]] = []
         for c_idx, child in enumerate(parent.get("content") or [], start=1):
             csid = f"{wsid}-{c_idx}"
@@ -306,13 +327,22 @@ def resume_fact_entries(
             if cuid:
                 _register(csid, cuid, text=ctext, parent_short_id=wsid)
             if cuid in selectable_cids:
+                gid = str(child.get("group_id") or "")
+                in_subproject = bool(gid and gid in groups_by_id)
+                if cuid in fixed_cids:
+                    if in_subproject:
+                        gsel_fixed = bool((group_sels.get(gid) or {}).get("fixed"))
+                        item_role = "固定必选" if (work_is_fixed and gsel_fixed) else "入选该项时必带"
+                    else:
+                        item_role = "固定必选" if work_is_fixed else "入选该项时必带"
+                else:
+                    item_role = "候选"
                 item_row: dict[str, Any] = {
                     "id": csid,
-                    "role": "固定必选" if cuid in fixed_cids else "候选",
+                    "role": item_role,
                     "text": ctext,
                 }
-                gid = str(child.get("group_id") or "")
-                if gid and gid in groups_by_id:
+                if in_subproject:
                     item_row["subproject"] = str(groups_by_id[gid].get("title") or "")
                     rank = chrono_ranks[gid]
                 else:
@@ -323,30 +353,55 @@ def resume_fact_entries(
         child_rows = [entry[2] for entry in ranked_child_rows]
         w_entry: dict[str, Any] = {
             "id": wsid,
-            "role": "固定必选" if wsel.get("fixed") else "候选",
+            "role": "固定必选" if work_is_fixed else "候选",
             "company": company,
             "position": str(parent.get("position") or ""),
             "time": str(parent.get("time") or ""),
-            "limit" if not per_bucket_mode else "overview_limit": ov_limit,
         }
+        if not per_bucket_mode:
+            if ov_limit < len(child_rows):
+                w_entry["limit"] = ov_limit
+        else:
+            ov_selectable_count = sum(1 for row in child_rows if "subproject" not in row)
+            if ov_limit < ov_selectable_count:
+                w_entry["overview_limit"] = ov_limit
         if groups_by_id:
+            sub_selectable_counts: dict[str, int] = {}
+            for child in (parent.get("content") or []):
+                cuid = str(child.get("id") or "")
+                gid = str(child.get("group_id") or "")
+                if cuid in selectable_cids and gid in groups_by_id:
+                    sub_selectable_counts[gid] = sub_selectable_counts.get(gid, 0) + 1
             w_entry["subprojects"] = [
                 {
                     "title": str(group.get("title") or ""),
-                    "role": "固定必选" if (group_sels.get(gid) or {}).get("fixed") else "候选",
+                    "role": (
+                        "固定必选"
+                        if (work_is_fixed and (group_sels.get(gid) or {}).get("fixed"))
+                        else ("入选该项时必带" if (group_sels.get(gid) or {}).get("fixed") else "候选")
+                    ),
                     "time": str(group.get("time") or ""),
                     **({"tech_stack": str(group["tech_stack"])} if group.get("tech_stack") else {}),
-                    **({"limit": int(group_limits[gid])} if per_bucket_mode and gid in group_limits else {}),
+                    **(
+                        {"limit": int(group_limits[gid])}
+                        if per_bucket_mode and gid in group_limits and int(group_limits[gid]) < sub_selectable_counts.get(gid, 0)
+                        else {}
+                    ),
                 }
                 for gid, group in groups_by_id.items()
             ]
         w_entry["items"] = child_rows
         work_rows.append(w_entry)
     block["work_experiences"] = work_rows
-    block["limits"] = {
-        "skills": int(limits.get("skills", selection.get("skill_display_count", 0)) or 0),
-        "projects": int(limits.get("projects", selection.get("project_display_count", 0)) or 0),
-    }
+    skills_cap = int(limits.get("skills", selection.get("skill_display_count", 0)) or 0)
+    projects_cap = int(limits.get("projects", selection.get("project_display_count", 0)) or 0)
+    binding_limits: dict[str, int] = {}
+    if skills_cap < len(skill_rows):
+        binding_limits["skills"] = skills_cap
+    if projects_cap < len(project_rows):
+        binding_limits["projects"] = projects_cap
+    if binding_limits:
+        block["limits"] = binding_limits
     return block, short_to_uuid, uuid_to_short, short_label
 
 
@@ -395,6 +450,8 @@ def build_resume_model_payload(
             "work_subproject_order_mode": str(selection.get("work_subproject_order_mode") or "chronological"),
             "target_pages": str(selection.get("target_pages") or "auto"),
             "inject_priority_tiers": bool(page_bounds["inject_priority_tiers"]),
+            "fixed_min_items": effective_fixed_min_items(selection),
+            "candidate_entry_min_items": CANDIDATE_ENTRY_MIN_ITEMS,
             "target_directions": list(prefs.get("target_directions", [])),
             "target_core_work": str(prefs.get("target_core_work") or ""),
             "excluded_work": str(prefs.get("excluded_work") or ""),

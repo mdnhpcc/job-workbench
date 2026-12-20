@@ -8,6 +8,7 @@ import BoardBatchProgress from '../components/board/BoardBatchProgress.vue'
 import {
   BOARD_STATE_KEY,
   evaluateAutoMonitorUpdate,
+  formatScanNotice,
   loadInitialBoardState,
   saveBoardViewState,
   summarizeMaterialBatchProgress,
@@ -254,6 +255,31 @@ describe('Board UX upgrade: city/salary card display, batch progress bar, and vi
     })
     expect(nextSafety.shouldRefreshBoard).toBe(false)
     expect(nextSafety.notice).toBeNull()
+
+    // formatScanNotice keeps original copy when auto_rejected_count is 0/omitted, and appends clause when > 0
+    const noticeWithoutReject = formatScanNotice({
+      scanned_count: 8,
+      matched_replies: 2,
+      transitioned_count: 1,
+      auto_rejected_count: 0,
+      ambiguous_companies: [],
+    })
+    expect(noticeWithoutReject).toEqual({
+      type: 'success',
+      title: '已扫描 8 条会话，识别 2 条 HR 回复，自动流转 1 岗至「沟通中」',
+    })
+
+    const noticeWithReject = formatScanNotice({
+      scanned_count: 12,
+      matched_replies: 3,
+      transitioned_count: 1,
+      auto_rejected_count: 2,
+      ambiguous_companies: ['彩讯股份'],
+    })
+    expect(noticeWithReject).toEqual({
+      type: 'warning',
+      title: '已扫描 12 条会话，识别 3 条 HR 回复，自动流转 1 岗至「沟通中」，自动标记 2 岗为「被拒绝」；以下公司存在多个跟进中岗位，已跳过自动流转：彩讯股份',
+    })
   })
 
   it('wires visibility-aware polling across board, overview, activity bar, settings safety cards, and live collection notifications', () => {

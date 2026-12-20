@@ -145,3 +145,59 @@ def test_direct_awaiting_to_interviewable_and_undo_restore_audit_trail(tmp_path)
         ("interviewable", "awaiting_reply", "manual"),
         ("awaiting_reply", "interviewable", "manual"),
     ]
+
+
+def test_transition_to_rejected_and_restore_undo(tmp_path):
+    sender, jobs, _, _ = service(tmp_path, 6)
+    repo = sender.repository
+    j_pending, j_await, j_comm, j_interview, j_rej, j_hidden = jobs
+
+    # Seed each status
+    v_await = repo.followup(j_await, "awaiting_reply", 0)
+    v_comm_1 = repo.followup(j_comm, "awaiting_reply", 0)
+    repo.followup(j_comm, "communicating", v_comm_1["version_seq"])
+    v_int_1 = repo.followup(j_interview, "awaiting_reply", 0)
+    repo.followup(j_interview, "interviewable", v_int_1["version_seq"])
+    v_rej_1 = repo.followup(j_rej, "awaiting_reply", 0)
+    repo.followup(j_rej, "rejected", v_rej_1["version_seq"])
+    repo.followup(j_hidden, "hidden", 0)
+
+    # Non-existent job & disallowed statuses return None without writing
+    assert repo.transition_to_rejected(999999, "missing") is None
+    for jid in (j_pending, j_interview, j_rej, j_hidden):
+        before = repo.status_for_jobs([jid])[jid]
+        assert repo.transition_to_rejected(jid, "should-not-write") is None
+        assert repo.status_for_jobs([jid])[jid] == before
+
+    # awaiting_reply -> rejected, then one-click restore back to awaiting_reply
+    res_await = repo.transition_to_rejected(j_await, "  监测到 HR 明确拒绝（已自动标记，可撤回）  ")
+    assert res_await is not None
+    assert res_await["job_id"] == j_await
+    assert res_await["status"] == "rejected"
+    assert res_await["previous_status"] == "awaiting_reply"
+    assert res_await["version_seq"] > v_await["version_seq"]
+    # Second call is idempotent no-op
+    assert repo.transition_to_rejected(j_await, "repeat") is None
+
+    restored_await = repo.followup(j_await, "restore", res_await["version_seq"])
+    assert restored_await["status"] == "awaiting_reply"
+    assert restored_await["previous_status"] == "rejected"
+
+    # communicating -> rejected, then one-click restore back to communicating
+    res_comm = repo.transition_to_rejected(j_comm, "监测到 HR 明确拒绝（已自动标记，可撤回）")
+    assert res_comm is not None
+    assert res_comm["status"] == "rejected"
+    assert res_comm["previous_status"] == "communicating"
+    restored_comm = repo.followup(j_comm, "restore", res_comm["version_seq"])
+    assert restored_comm["status"] == "communicating"
+    assert restored_comm["previous_status"] == "rejected"
+
+    with connect(repo.path) as cx:
+        row = cx.execute(
+            "SELECT status, previous_status, source, note FROM job_followup_status_versions WHERE seq=?",
+            (res_await["version_seq"],),
+        ).fetchone()
+        assert row["status"] == "rejected"
+        assert row["previous_status"] == "awaiting_reply"
+        assert row["source"] == "send"
+        assert row["note"] == "监测到 HR 明确拒绝（已自动标记，可撤回）"

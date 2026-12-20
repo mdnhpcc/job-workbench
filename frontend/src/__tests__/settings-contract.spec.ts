@@ -125,6 +125,8 @@ describe('settings contract', () => {
     expect(monitorPolicySource).toContain('saveChatMonitorPolicy')
     expect(monitorPolicySource).toContain('resetChatMonitorPolicy')
     expect(monitorPolicySource).toContain('validateMonitorPolicyForm')
+    expect(monitorPolicySource).toContain('auto_reject_enabled')
+    expect(monitorPolicySource).toContain('aria-label="自动标记明确拒信"')
     expect(monitorPolicySource).toContain('保存监测策略')
 
     const router = createRouter({
@@ -146,6 +148,7 @@ describe('settings contract', () => {
     expect(html).toContain('自动监测间隔（分钟，5–60）')
     expect(html).toContain('每日扫描上限（次/天，1–200）')
     expect(html).toContain('仅在发送时间窗口内自动监测')
+    expect(html).toContain('自动标记明确拒信（高置信度，默认开启，看板可撤回）')
     expect(html).toContain('保存监测策略')
   })
 

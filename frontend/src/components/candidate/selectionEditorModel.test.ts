@@ -85,14 +85,16 @@ describe('selectionEditorModel pure logic', () => {
     expect(effectiveWorkSubprojectLimit(selection, selection.work_experiences[0], 'g1')).toBe(2)
     expect(effectiveProjectItemLimit(selection, selection.projects[0])).toBe(2)
 
-    // Exclude g2 -> removes only g2 bullets and unfixes g2
+    // Exclude g2 -> disables g2 while preserving g2 bullets, fixed state, and limit
     toggleWorkSubproject(selection, facts.work_experiences[0], 'g2', false)
     expect(isWorkSubprojectIncluded(selection.work_experiences[0], facts.work_experiences[0], 'g2')).toBe(false)
-    expect(selection.work_experiences[0].candidate_content_ids).toEqual(['w1_ov', 'w1_g1_1', 'w1_g1_2'])
+    expect(findGroupSelection(selection.work_experiences[0], 'g2')?.enabled).toBe(false)
+    expect(selection.work_experiences[0].candidate_content_ids).toEqual(['w1_ov', 'w1_g1_1', 'w1_g1_2', 'w1_g2_1'])
 
-    // Fix g2 -> auto-includes g2 bullets and sets group_selection.fixed = true
+    // Fix g2 -> re-enables g2 and sets group_selection.fixed = true
     toggleWorkSubprojectFixed(selection, facts.work_experiences[0], 'g2', true)
     expect(isWorkSubprojectIncluded(selection.work_experiences[0], facts.work_experiences[0], 'g2')).toBe(true)
+    expect(findGroupSelection(selection.work_experiences[0], 'g2')?.enabled).toBe(true)
     expect(findGroupSelection(selection.work_experiences[0], 'g2')?.fixed).toBe(true)
   })
 
@@ -217,5 +219,118 @@ describe('selectionEditorModel pure logic', () => {
     const fixedOnly = estimatePageRange(facts, selection)
     expect(fixedOnly.minExactPages).toBe(fixedOnly.maxExactPages)
     expect(fixedOnly.label).toBe('预计约 2 页（第 2 页内，按本工作台默认版面估算）')
+  })
+
+  it('defaults fixed_min_items to 3, preserves explicit 0, and excludes conditional-fixed bullets from minExactPages', () => {
+    const facts = sampleMultiSubprojectFacts()
+    const selection = emptySelection()
+    expect(selection.fixed_min_items).toBe(3)
+
+    selection.fixed_min_items = undefined
+    ensureSelectionDefaults(facts, selection)
+    expect(selection.fixed_min_items).toBe(3)
+
+    selection.fixed_min_items = 0
+    ensureSelectionDefaults(facts, selection)
+    expect(selection.fixed_min_items).toBe(0)
+
+    // Candidate work with fixed_content_ids contributes 0 to minExactPages
+    selection.work_experiences = [{
+      id: 'w1',
+      fixed: false,
+      candidate_content_ids: ['w1_g2_1'],
+      fixed_content_ids: ['w1_ov', 'w1_g1_1', 'w1_g1_2'],
+      item_display_count: 1,
+      group_selections: [
+        { id: 'g1', fixed: false, item_display_count: 2 },
+        { id: 'g2', fixed: false, item_display_count: 1 },
+      ],
+    }]
+    const withCondWork = estimatePageRange(facts, selection)
+    selection.work_experiences[0].fixed_content_ids = []
+    const withoutCondWork = estimatePageRange(facts, selection)
+    expect(withCondWork.minExactPages).toBe(withoutCondWork.minExactPages)
+
+    // Fixed company + candidate subproject with fixed_content_ids also contributes 0 for that subproject
+    selection.work_experiences[0].fixed = true
+    selection.work_experiences[0].fixed_content_ids = ['w1_ov', 'w1_g1_1', 'w1_g1_2']
+    const fixedCoWithCondSub = estimatePageRange(facts, selection)
+    selection.work_experiences[0].fixed_content_ids = ['w1_ov']
+    const fixedCoClean = estimatePageRange(facts, selection)
+    expect(fixedCoWithCondSub.minExactPages).toBe(fixedCoClean.minExactPages)
+  })
+
+  it('preserves fixed/candidate selections and limits on 3-level disable, restores on re-enable, and excludes disabled from page estimates', () => {
+    const facts = sampleMultiSubprojectFacts()
+    // Make subproject g1 text long enough that removing it clearly drops rounded exact pages by >= 0.1
+    facts.work_experiences[0].content[1].text = '负责大规模分布式高并发撮合交易链路核心设计与性能优化，支撑日均千万级请求稳定运行。'.repeat(3)
+    const selection = emptySelection()
+    selection.target_pages = '1'
+    selection.project_display_count = 1
+    selection.projects = [{
+      id: 'p1',
+      fixed: true,
+      candidate_content_ids: ['p1_2'],
+      fixed_content_ids: ['p1_1'],
+      item_display_count: 1,
+    }]
+    selection.work_experiences = [{
+      id: 'w1',
+      fixed: true,
+      candidate_content_ids: ['w1_g1_2', 'w1_g2_1'],
+      fixed_content_ids: ['w1_ov', 'w1_g1_1'],
+      item_display_count: 1,
+      group_selections: [
+        { id: 'g1', fixed: true, item_display_count: 1 },
+        { id: 'g2', fixed: false, item_display_count: 1 },
+      ],
+    }]
+    const baseline = estimatePageRange(facts, selection)
+
+    // 1. Disable independent project p1 -> keeps inner settings intact & drops project lines from estimate
+    toggleParent(selection.projects, facts.projects[0], false, selection)
+    expect(selection.projects[0]).toEqual({
+      id: 'p1',
+      enabled: false,
+      fixed: true,
+      candidate_content_ids: ['p1_2'],
+      fixed_content_ids: ['p1_1'],
+      item_display_count: 1,
+    })
+    const withoutProj = estimatePageRange(facts, selection)
+    expect(withoutProj.minExactPages).toBeLessThan(baseline.minExactPages)
+    expect(withoutProj.maxExactPages).toBeLessThan(baseline.maxExactPages)
+
+    // 2. Disable work subproject g1 -> keeps fixed/limit/items intact & drops g1 from estimate
+    toggleWorkSubproject(selection, facts.work_experiences[0], 'g1', false)
+    expect(findGroupSelection(selection.work_experiences[0], 'g1')).toEqual({
+      id: 'g1',
+      enabled: false,
+      fixed: true,
+      item_display_count: 1,
+    })
+    expect(selection.work_experiences[0].fixed_content_ids).toContain('w1_g1_1')
+    expect(selection.work_experiences[0].candidate_content_ids).toContain('w1_g1_2')
+    const withoutSub = estimatePageRange(facts, selection)
+    expect(withoutSub.maxExactPages).toBeLessThan(withoutProj.maxExactPages)
+
+    // 3. Disable work company w1 -> keeps everything intact & drops w1 from estimate
+    toggleParent(selection.work_experiences, facts.work_experiences[0], false, selection)
+    expect(selection.work_experiences[0].enabled).toBe(false)
+    expect(selection.work_experiences[0].fixed).toBe(true)
+    const withoutWork = estimatePageRange(facts, selection)
+    expect(withoutWork.maxExactPages).toBeLessThanOrEqual(withoutSub.maxExactPages)
+
+    // 4. Re-enable all 3 levels -> restores exact remembered settings and baseline page estimate
+    toggleParent(selection.projects, facts.projects[0], true, selection)
+    toggleParent(selection.work_experiences, facts.work_experiences[0], true, selection)
+    toggleWorkSubproject(selection, facts.work_experiences[0], 'g1', true)
+    expect(selection.projects[0].fixed).toBe(true)
+    expect(selection.projects[0].fixed_content_ids).toEqual(['p1_1'])
+    expect(selection.projects[0].candidate_content_ids).toEqual(['p1_2'])
+    expect(findGroupSelection(selection.work_experiences[0], 'g1')?.fixed).toBe(true)
+    expect(findGroupSelection(selection.work_experiences[0], 'g1')?.item_display_count).toBe(1)
+    expect(selection.work_experiences[0].fixed_content_ids).toEqual(['w1_ov', 'w1_g1_1'])
+    expect(estimatePageRange(facts, selection)).toEqual(baseline)
   })
 })

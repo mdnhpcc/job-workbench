@@ -5,14 +5,20 @@ import {
   activeLayoutForResume,
   canMoveProjectContent,
   canMoveWorkContent,
+  cloneSourceOrder,
   countRemovedOrderItems,
   dragReorderItem,
+  findOriginResumeVersion,
+  findPreviousResumeVersion,
   hasSourceOrderChanges,
   LAYOUT_PRESETS,
   remainingFixedProjectCount,
+  removeProject,
   removeProjectContentItem,
   removeSkillItem,
   removeWorkContentItem,
+  removeWorkExperience,
+  removeWorkSubproject,
   reorderSubprojectBlocks,
   sameGroup,
   workDisplayBlocks,
@@ -178,5 +184,61 @@ describe('materialPanelModel layout sync and drag reorder', () => {
 
     expect(hasSourceOrderChanges(baseline, order)).toBe(true)
     expect(countRemovedOrderItems(baseline, order)).toBe(6)
+  })
+
+  it('supports whole-block removal helpers and tracks empty work removal and lineage undo versions', () => {
+    const facts = sampleWorkFacts()
+    const base = {
+      project_ids: ['p'],
+      project_content_ids: { p: ['tech', 'a', 'b'] },
+      skill_ids: ['s1', 's2'],
+      work_content_ids: { w1: ['ov', 'a1', 'a2', 'b1'] },
+    }
+    const order = cloneSourceOrder(base)
+    expect(order).not.toBe(base)
+    expect(removeProject(order, 'p')).toBe(true)
+    expect(order.project_ids).toEqual([])
+    expect(order.project_content_ids).toEqual({})
+
+    expect(removeWorkSubproject(order, facts, 'w1', 'g1')).toBe(true)
+    expect(order.work_content_ids.w1).toEqual(['ov', 'b1'])
+    expect(removeWorkSubproject(order, facts, 'w1', 'g1')).toBe(false)
+
+    expect(removeWorkExperience(order, 'w1')).toBe(true)
+    expect(order.work_content_ids).toEqual({})
+    expect(hasSourceOrderChanges(base, order)).toBe(true)
+
+    const emptyWorkBase = { project_ids: [], project_content_ids: {}, skill_ids: [], work_content_ids: { w1: [] } }
+    const emptyWorkAfter = cloneSourceOrder(emptyWorkBase)
+    expect(removeWorkExperience(emptyWorkAfter, 'w1')).toBe(true)
+    expect(countRemovedOrderItems(emptyWorkBase, emptyWorkAfter)).toBe(1)
+    expect(hasSourceOrderChanges(emptyWorkBase, emptyWorkAfter)).toBe(true)
+
+    const mkRv = (id: string, parent: string | null) => ({
+      id,
+      request_id: `req_${id}`,
+      parent_version_id: parent,
+      content: {},
+      artifact: {} as ResumeVersion['artifact'],
+      created_at: '',
+    })
+    const v1 = mkRv('v1', null)
+    const v2 = mkRv('v2', 'v1')
+    const v3 = mkRv('v3', 'v2')
+    const history = [
+      { resume_versions: [v3] },
+      { resume_versions: [v2] },
+      { resume_versions: [v1] },
+    ] as MaterialRequest[]
+    expect(findPreviousResumeVersion(history, v3)?.id).toBe('v2')
+    expect(findOriginResumeVersion(history, v3)?.id).toBe('v1')
+    expect(findPreviousResumeVersion(history, v1)).toBeNull()
+    expect(findOriginResumeVersion(history, v1)).toBeNull()
+
+    // Cycle guard
+    const c1 = mkRv('c1', 'c2')
+    const c2 = mkRv('c2', 'c1')
+    const cyclic = [{ resume_versions: [c1, c2] }] as MaterialRequest[]
+    expect(findOriginResumeVersion(cyclic, c1)?.id).toBe('c2')
   })
 })

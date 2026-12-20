@@ -69,6 +69,7 @@ it('uses safe defaults for a legacy snapshot and submits the actual switch and i
     refresh_encounter_interval: 5,
     skip_headhunter: false,
     skip_daily_or_hourly: false,
+    skip_inactive_hr: false,
   }
   const legacy = {
     id: 'legacy', status: 'completed', settings: legacySettings,
@@ -98,14 +99,17 @@ it('uses safe defaults for a legacy snapshot and submits the actual switch and i
     const interval = handles.fields.get('遇见更新间隔')!
     const skipHeadhunter = handles.fields.get('跳过猎头/代招岗位')!
     const skipDailyHourly = handles.fields.get('跳过日结/时薪岗位')!
+    const skipInactiveHr = handles.fields.get('跳过长期不活跃岗位')!
     expect(refresh.props.modelValue).toBe(false)
     expect(skipHeadhunter.props.modelValue).toBe(false)
     expect(skipDailyHourly.props.modelValue).toBe(false)
+    expect(skipInactiveHr.props.modelValue).toBe(false)
     expect(interval.props).toMatchObject({ modelValue: 5, disabled: true, min: 3, max: 20, step: 1 })
 
     refresh.update(true)
     skipHeadhunter.update(true)
     skipDailyHourly.update(true)
+    skipInactiveHr.update(true)
     await nextTick()
     expect(interval.props.disabled).toBe(false)
     interval.update(3)
@@ -128,7 +132,7 @@ it('uses safe defaults for a legacy snapshot and submits the actual switch and i
     handles.createButton()
     expect(handles.createTask).toHaveBeenCalledWith(
       expect.objectContaining({ keywords: ['Python'] }),
-      { ...defaults, refresh_existing_jobs: true, refresh_encounter_interval: 20, skip_headhunter: true, skip_daily_or_hourly: true },
+      { ...defaults, refresh_existing_jobs: true, refresh_encounter_interval: 20, skip_headhunter: true, skip_daily_or_hourly: true, skip_inactive_hr: true },
     )
     expect(legacy.settings).toEqual(legacySettings)
   } finally {

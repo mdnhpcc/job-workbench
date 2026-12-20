@@ -109,10 +109,11 @@ class FixtureMaterialAdapter:
         project_content: dict[str, list[str]] = {}
         non_fixed_chosen: list[str] = [sid for sid in skills if sid not in fixed_skills]
 
+        fixed_roles = {"固定必选", "入选该项时必带"}
         for proj in selected_projs:
             items = list(proj.get("items") or [])
-            req = [x["id"] for x in items if x.get("role") == "固定必选"]
-            cand = [x["id"] for x in items if x.get("role") != "固定必选"]
+            req = [x["id"] for x in items if x.get("role") in fixed_roles]
+            cand = [x["id"] for x in items if x.get("role") not in fixed_roles]
             plimit = int(proj.get("limit", len(items)))
             chosen = (req + cand)[:plimit]
             project_ids.append(proj["id"])
@@ -126,10 +127,10 @@ class FixtureMaterialAdapter:
         work_content: dict[str, list[str]] = {}
         for work in work_rows:
             items = list(work.get("items") or [])
-            req = [x["id"] for x in items if x.get("role") == "固定必选"]
-            cand = [x["id"] for x in items if x.get("role") != "固定必选"]
+            req = [x["id"] for x in items if x.get("role") in fixed_roles]
+            cand = [x["id"] for x in items if x.get("role") not in fixed_roles]
             subprojects = work.get("subprojects") or []
-            per_bucket = "overview_limit" in work
+            per_bucket = bool(subprojects) and "limit" not in work
             if not subprojects:
                 wlimit = int(work.get("limit", len(items)))
                 chosen = (req + cand)[:wlimit]
@@ -161,10 +162,10 @@ class FixtureMaterialAdapter:
                         if cid not in req:
                             non_fixed_chosen.append(cid)
             else:
-                ov_limit = int(work.get("overview_limit", len(items)))
                 ov_items = [x for x in items if not x.get("subproject")]
-                ov_req = [x["id"] for x in ov_items if x.get("role") == "固定必选"]
-                ov_cand = [x["id"] for x in ov_items if x.get("role") != "固定必选"]
+                ov_limit = int(work.get("overview_limit", len(ov_items)))
+                ov_req = [x["id"] for x in ov_items if x.get("role") in fixed_roles]
+                ov_cand = [x["id"] for x in ov_items if x.get("role") not in fixed_roles]
                 chosen_ov = (ov_req + ov_cand)[:ov_limit]
 
                 sp_map = {sp["title"]: sp for sp in subprojects}
@@ -186,10 +187,10 @@ class FixtureMaterialAdapter:
                 chosen_all = list(chosen_ov)
                 for title in ordered_titles:
                     sp = sp_map[title]
-                    slimit = int(sp.get("limit", ov_limit))
                     sp_items = [x for x in items if x.get("subproject") == title]
-                    sp_req = [x["id"] for x in sp_items if x.get("role") == "固定必选"]
-                    sp_cand = [x["id"] for x in sp_items if x.get("role") != "固定必选"]
+                    slimit = int(sp.get("limit", len(sp_items)))
+                    sp_req = [x["id"] for x in sp_items if x.get("role") in fixed_roles]
+                    sp_cand = [x["id"] for x in sp_items if x.get("role") not in fixed_roles]
                     chosen_all.extend((sp_req + sp_cand)[:slimit])
 
                 if work.get("role") == "固定必选" or chosen_all:

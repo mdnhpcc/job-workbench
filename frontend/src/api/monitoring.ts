@@ -6,12 +6,14 @@ export interface ChatMonitorPolicy {
   interval_minutes: number
   daily_scan_limit: number
   only_within_send_window: boolean
+  auto_reject_enabled?: boolean
 }
 
 export interface ChatScanSummary {
   scanned_count: number
   matched_replies: number
   transitioned_count: number
+  auto_rejected_count?: number
   ambiguous_companies: string[]
 }
 
@@ -37,6 +39,7 @@ export interface HrReplyItem {
   chat_url: string
   detected_at: string
   transitioned_to_communicating: boolean
+  auto_rejected?: boolean
 }
 
 export interface ChatRepliesState {
@@ -45,6 +48,7 @@ export interface ChatRepliesState {
   auto_enabled: boolean
   interval_minutes: number
   only_within_send_window: boolean
+  auto_reject_enabled?: boolean
   last_scan_at: string | null
   last_scan_status: string
   last_scan_summary: ChatScanSummary | null

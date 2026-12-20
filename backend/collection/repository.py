@@ -143,10 +143,23 @@ class CollectionRepository:
         return {
             "batches": scalar("SELECT count(*) FROM collection_batches WHERE task_id=?"),
             "scanned": scalar("SELECT count(*) FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=?"),
-            "duplicates": scalar("SELECT count(*)-count(DISTINCT e.staged_job_id) FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=?"),
+            "duplicates": int(connection.execute("""
+                SELECT count(*) FROM collection_batch_encounters e
+                JOIN collection_batches b ON b.id=e.batch_id
+                WHERE b.task_id=? AND (
+                    e.queue_status='not_due'
+                    OR e.id NOT IN (
+                        SELECT MIN(e2.id) FROM collection_batch_encounters e2
+                        JOIN collection_batches b2 ON b2.id=e2.batch_id
+                        WHERE b2.task_id=?
+                        GROUP BY e2.staged_job_id
+                    )
+                )
+            """, (task_id, task_id)).fetchone()[0]),
             "filtered": scalar("SELECT count(*) FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=? AND e.queue_status='skipped'"),
             "salary_filtered": scalar("SELECT count(*) FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=? AND e.queue_status='skipped' AND e.prefilter_reason='salary_rejected'"),
             "blacklist_filtered": scalar("SELECT count(*) FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=? AND e.queue_status='skipped' AND e.prefilter_reason='company_blacklisted'"),
+            "inactive_hr_filtered": scalar("SELECT count(*) FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=? AND e.queue_status='skipped' AND e.prefilter_reason='inactive_hr_rejected'"),
             "detail_failed": scalar("SELECT count(*) FROM collection_detail_attempts WHERE task_id=? AND status='failed' AND error NOT LIKE 'detail_filtered:%'"),
             "detail_unavailable": scalar("SELECT count(*) FROM collection_detail_attempts WHERE task_id=? AND status='failed' AND error LIKE 'job_unavailable:%'"),
             **dict(promotions),
@@ -347,7 +360,7 @@ class CollectionRepository:
                     AND queue_status='queued'""", (attempt_id,))
 
     def skip_detail_attempt(self, attempt_id: int, prefilter_reason: str) -> None:
-        """Record a post-detail salary/rate rejection without promoting to formal jobs."""
+        """Record a post-detail salary/rate/inactive-HR rejection without promoting to formal jobs."""
         error = f"detail_filtered:{prefilter_reason}"
         with transaction(self.path) as connection:
             changed = connection.execute("""UPDATE collection_detail_attempts AS attempt SET status='failed',error=?

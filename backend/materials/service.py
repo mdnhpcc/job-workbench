@@ -101,6 +101,7 @@ class MaterialService:
         execution_lock: threading.Lock | None = None,
         mode: str = "fixture",
         *,
+        artifact_cleanup_lock: threading.Lock | None = None,
         observability: RuntimeObservability | None = None,
         backoff_sleep: Callable[[float], None] | None = None,
         retry_backoff_range: tuple[float, float] = DEFAULT_RETRY_BACKOFF_RANGE,
@@ -110,6 +111,7 @@ class MaterialService:
         self.adapter = adapter or FixtureMaterialAdapter()
         self.mode = mode
         self.execution_lock = execution_lock or threading.Lock()
+        self.artifact_cleanup_lock = artifact_cleanup_lock or threading.Lock()
         self.observability = observability
         self._backoff_sleep = backoff_sleep or time.sleep
         self._retry_backoff_range = retry_backoff_range
@@ -869,8 +871,11 @@ class MaterialService:
                 pass
 
     def cleanup_job(self, job_id: int) -> None:
-        # Approval holds this same lock from preparation through commit.
-        with self.execution_lock:
+        # Non-blocking acquisition on the dedicated cleanup lock avoids stalling
+        # material-worker while collection or sending holds execution_lock.
+        if not self.artifact_cleanup_lock.acquire(blocking=False):
+            return
+        try:
             root = getattr(self.renderer, "root", None)
             if root is None:
                 return  # Lightweight test renderers do not create file artifacts.
@@ -971,6 +976,8 @@ class MaterialService:
                         "UPDATE resume_versions SET artifact_json=?,artifact_sha256=? WHERE id=?",
                         (raw, sha256_text(raw), resume_id),
                     )
+        finally:
+            self.artifact_cleanup_lock.release()
 
     @staticmethod
     def _error_code(exc: Exception) -> str:
@@ -1115,6 +1122,47 @@ class MaterialService:
         self._wake.set()
         return item
 
+    def _origin_resume_for_lineage(self, resume: dict[str, Any]) -> dict[str, Any]:
+        """Walk parent_version_id upward within the same job & frozen_input_sha256 (reading DB content even if old artifacts were cleaned)."""
+        parent_id = resume.get("parent_version_id")
+        if not parent_id:
+            return resume
+        cur_req = self.repository.request(resume["request_id"])
+        if "job_id" not in cur_req or "frozen_input_sha256" not in cur_req:
+            return resume
+        target_job_id = int(cur_req["job_id"])
+        target_frozen_sha = str(cur_req["frozen_input_sha256"])
+        origin = resume
+        visited = {str(resume.get("id", ""))}
+        while parent_id:
+            pid = str(parent_id)
+            if pid in visited:
+                break
+            visited.add(pid)
+            with connect(self.repository.path) as cx:
+                row = cx.execute(
+                    "SELECT r.id, r.request_id, r.parent_version_id, r.content_json, r.content_sha256, "
+                    "m.job_id, m.frozen_input_sha256 "
+                    "FROM resume_versions r JOIN material_requests m ON m.id=r.request_id "
+                    "WHERE r.id=?",
+                    (pid,),
+                ).fetchone()
+            if row is None:
+                break
+            if int(row["job_id"]) != target_job_id or str(row["frozen_input_sha256"]) != target_frozen_sha:
+                break
+            content_raw = str(row["content_json"])
+            if sha256_text(content_raw) != str(row["content_sha256"]):
+                break
+            origin = {
+                "id": str(row["id"]),
+                "request_id": str(row["request_id"]),
+                "parent_version_id": row["parent_version_id"],
+                "content": json.loads(content_raw),
+            }
+            parent_id = row["parent_version_id"]
+        return origin
+
     def source_order(self, resume_id: str, expected_current: str, order: dict[str, Any]) -> dict[str, Any]:
         resume = self.repository.resume(resume_id)
         request = self.repository.request(resume["request_id"])
@@ -1132,17 +1180,36 @@ class MaterialService:
                 else resume["content"].get("section_order")
             )
             selected = content_choice(resume["content"]).model_dump()
+            origin_resume = self._origin_resume_for_lineage(resume)
+            origin_selected = content_choice(origin_resume["content"]).model_dump()
+            allowed_project_ids = set(origin_selected["project_ids"]) | set(selected["project_ids"])
+            allowed_skill_ids = set(origin_selected["skill_ids"]) | set(selected["skill_ids"])
+            allowed_project_content = {
+                pid: set(origin_selected["project_content_ids"].get(pid, []))
+                | set(selected["project_content_ids"].get(pid, []))
+                for pid in set(origin_selected["project_content_ids"]) | set(selected["project_content_ids"])
+            }
+            allowed_work_content = {
+                wid: set(origin_selected["work_content_ids"].get(wid, []))
+                | set(selected["work_content_ids"].get(wid, []))
+                for wid in set(origin_selected["work_content_ids"]) | set(selected["work_content_ids"])
+            }
             choice = ResumeChoice.model_validate(order_payload)
             value = choice.model_dump()
-            if not (set(value["project_ids"]) <= set(selected["project_ids"])) or not (
-                set(value["skill_ids"]) <= set(selected["skill_ids"])
+            if not (set(value["project_ids"]) <= allowed_project_ids) or not (
+                set(value["skill_ids"]) <= allowed_skill_ids
             ):
                 raise ValueError("SELECTED_SET_CHANGED")
-            for key in ("project_content_ids", "work_content_ids"):
-                if not (set(value[key]) <= set(selected[key])) or any(
-                    not (set(items) <= set(selected[key][parent])) for parent, items in value[key].items()
-                ):
-                    raise ValueError("SELECTED_SET_CHANGED")
+            if not (set(value["project_content_ids"]) <= set(allowed_project_content)) or any(
+                not (set(items) <= allowed_project_content[parent])
+                for parent, items in value["project_content_ids"].items()
+            ):
+                raise ValueError("SELECTED_SET_CHANGED")
+            if not (set(value["work_content_ids"]) <= set(allowed_work_content)) or any(
+                not (set(items) <= allowed_work_content[parent])
+                for parent, items in value["work_content_ids"].items()
+            ):
+                raise ValueError("SELECTED_SET_CHANGED")
             pruned_project_content = {
                 pid: items for pid, items in value["project_content_ids"].items() if items
             }

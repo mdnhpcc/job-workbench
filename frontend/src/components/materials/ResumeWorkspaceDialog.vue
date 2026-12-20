@@ -12,15 +12,19 @@ import {
   canMoveProjectContent,
   canMoveWorkContent,
   canReorderSubprojectBlocks,
+  cloneSourceOrder,
   countRemovedOrderItems,
   dragReorderItem,
   hasSourceOrderChanges,
   isLayoutPresetActive,
   LAYOUT_PRESETS,
   moveArrayItem,
+  removeProject,
   removeProjectContentItem,
   removeSkillItem,
   removeWorkContentItem,
+  removeWorkExperience,
+  removeWorkSubproject,
   reorderSubprojectBlocks,
   resolveFactLabel,
   selectedOrder,
@@ -32,6 +36,10 @@ import {
 const props = defineProps<{
   modelValue: boolean
   resume: ResumeVersion | null
+  previousOrder?: SourceOrder | null
+  originOrder?: SourceOrder | null
+  previousResume?: ResumeVersion | null
+  originResume?: ResumeVersion | null
   material: MaterialRequest | null
   busy: boolean
   isReflowing: boolean
@@ -50,6 +58,7 @@ const leading = ref(1.42)
 const margin = ref(11)
 const layoutMode = ref<'stacked' | 'side-by-side'>('stacked')
 const sourceOrder = ref<SourceOrder | null>(null)
+const orderUndoStack = ref<SourceOrder[]>([])
 
 const isLocked = computed(() => props.busy || props.isReflowing)
 const currentLayout = computed<MaterialLayout>(() => ({
@@ -77,7 +86,7 @@ function buildBaselineOrder(): SourceOrder | null {
   if (!props.resume) return null
   const base = selectedOrder(
     props.resume.content,
-    props.material?.frozen_input?.candidate_facts?.section_order ?? [...DEFAULT_SECTION_ORDER],
+    [...DEFAULT_SECTION_ORDER],
   )
   if (base) {
     for (const [parent, fixed] of Object.entries(fixedProjectContentIds.value)) {
@@ -95,23 +104,109 @@ const baselineOrder = computed(() => buildBaselineOrder())
 const removedCount = computed(() => countRemovedOrderItems(baselineOrder.value, sourceOrder.value))
 const hasOrderChanges = computed(() => hasSourceOrderChanges(baselineOrder.value, sourceOrder.value))
 
+const normalizeOrderSectionFallback = (order: SourceOrder): SourceOrder => {
+  if (order.section_order?.length) return cloneSourceOrder(order)
+  return {
+    ...cloneSourceOrder(order),
+    section_order: [...DEFAULT_SECTION_ORDER],
+  }
+}
+
+const buildOrderForVersion = (target: ResumeVersion | null | undefined): SourceOrder | null => {
+  if (!target) return null
+  return selectedOrder(
+    target.content,
+    [...DEFAULT_SECTION_ORDER],
+  )
+}
+
+const previousOrder = computed(() =>
+  props.previousOrder
+    ? normalizeOrderSectionFallback(props.previousOrder)
+    : buildOrderForVersion(props.previousResume),
+)
+const originOrder = computed(() =>
+  props.originOrder
+    ? normalizeOrderSectionFallback(props.originOrder)
+    : buildOrderForVersion(props.originResume),
+)
+const canUndoToPrevious = computed(
+  () => !!previousOrder.value && hasSourceOrderChanges(baselineOrder.value, previousOrder.value),
+)
+const canRestoreOrigin = computed(
+  () =>
+    !!originOrder.value
+    && hasSourceOrderChanges(baselineOrder.value, originOrder.value)
+    && (!previousOrder.value || hasSourceOrderChanges(previousOrder.value, originOrder.value)),
+)
+
+function undoLastOrderStep() {
+  if (isLocked.value || orderUndoStack.value.length === 0) return
+  const prev = orderUndoStack.value.pop()
+  if (prev) sourceOrder.value = prev
+}
+
+function undoToPreviousVersion() {
+  if (isLocked.value || !canUndoToPrevious.value || !previousOrder.value) return
+  emit('reorder', cloneSourceOrder(previousOrder.value))
+}
+
+function restoreOriginVersion() {
+  if (isLocked.value || !canRestoreOrigin.value || !originOrder.value) return
+  emit('reorder', cloneSourceOrder(originOrder.value))
+}
+
 function syncOrderFromResume() {
   sourceOrder.value = buildBaselineOrder()
+  orderUndoStack.value = []
 }
 
 function removeProjectItem(projectId: string, index: number) {
   if (isLocked.value || !sourceOrder.value) return
-  removeProjectContentItem(sourceOrder.value, projectId, index)
+  const snapshot = cloneSourceOrder(sourceOrder.value)
+  if (removeProjectContentItem(sourceOrder.value, projectId, index)) {
+    orderUndoStack.value.push(snapshot)
+  }
+}
+
+function removeWholeProject(projectId: string) {
+  if (isLocked.value || !sourceOrder.value) return
+  const snapshot = cloneSourceOrder(sourceOrder.value)
+  if (removeProject(sourceOrder.value, projectId)) {
+    orderUndoStack.value.push(snapshot)
+  }
 }
 
 function removeWorkItem(workId: string, index: number) {
   if (isLocked.value || !sourceOrder.value) return
-  removeWorkContentItem(sourceOrder.value, workId, index)
+  const snapshot = cloneSourceOrder(sourceOrder.value)
+  if (removeWorkContentItem(sourceOrder.value, workId, index)) {
+    orderUndoStack.value.push(snapshot)
+  }
+}
+
+function removeWholeWorkSubproject(workId: string, groupId: string) {
+  if (isLocked.value || !sourceOrder.value) return
+  const snapshot = cloneSourceOrder(sourceOrder.value)
+  if (removeWorkSubproject(sourceOrder.value, frozenFacts.value, workId, groupId)) {
+    orderUndoStack.value.push(snapshot)
+  }
+}
+
+function removeWholeWork(workId: string) {
+  if (isLocked.value || !sourceOrder.value) return
+  const snapshot = cloneSourceOrder(sourceOrder.value)
+  if (removeWorkExperience(sourceOrder.value, workId)) {
+    orderUndoStack.value.push(snapshot)
+  }
 }
 
 function removeSkill(index: number) {
   if (isLocked.value || !sourceOrder.value) return
-  removeSkillItem(sourceOrder.value, index)
+  const snapshot = cloneSourceOrder(sourceOrder.value)
+  if (removeSkillItem(sourceOrder.value, index)) {
+    orderUndoStack.value.push(snapshot)
+  }
 }
 
 watch(
@@ -167,7 +262,13 @@ function submitOrder() {
   })
 }
 
-const move = (values: string[], index: number, delta: number) => moveArrayItem(values, index, delta)
+const move = (values: string[], index: number, delta: number) => {
+  if (isLocked.value || !sourceOrder.value) return
+  const snapshot = cloneSourceOrder(sourceOrder.value)
+  if (moveArrayItem(values, index, delta)) {
+    orderUndoStack.value.push(snapshot)
+  }
+}
 const label = (id: string) => resolveFactLabel(frozenFacts.value, id)
 const sectionLabel = (key: ResumeSectionKey) =>
   key === 'work_experiences' ? (frozenFacts.value?.work_section_title ?? SECTION_LABELS[key]) : SECTION_LABELS[key]
@@ -176,9 +277,12 @@ const blocksForWork = (workId: string): WorkDisplayBlock[] =>
   workDisplayBlocks(frozenFacts.value, workId, sourceOrder.value?.work_content_ids[workId] ?? [])
 
 const moveSubproject = (workId: string, blockIdx: number, delta: -1 | 1) => {
-  if (!sourceOrder.value) return
+  if (isLocked.value || !sourceOrder.value) return
+  const snapshot = cloneSourceOrder(sourceOrder.value)
   const blocks = blocksForWork(workId)
-  reorderSubprojectBlocks(sourceOrder.value.work_content_ids, workId, blocks, blockIdx, blockIdx + delta, subprojectMode.value)
+  if (reorderSubprojectBlocks(sourceOrder.value.work_content_ids, workId, blocks, blockIdx, blockIdx + delta, subprojectMode.value)) {
+    orderUndoStack.value.push(snapshot)
+  }
 }
 
 type DragPayload =
@@ -218,7 +322,10 @@ const onDropItem = (
         ? sourceOrder.value.project_content_ids[parentId]
         : sourceOrder.value.work_content_ids[parentId]
   if (!values) return
-  dragReorderItem(frozenFacts.value, section, parentId, values, fixedProjectContentIds.value, drag.index, targetIndex)
+  const snapshot = cloneSourceOrder(sourceOrder.value)
+  if (dragReorderItem(frozenFacts.value, section, parentId, values, fixedProjectContentIds.value, drag.index, targetIndex)) {
+    orderUndoStack.value.push(snapshot)
+  }
 }
 
 const onDragStartSubproject = (workId: string, blockIndex: number, event: DragEvent) => {
@@ -234,14 +341,19 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
   const drag = dragState.value
   dragState.value = null
   if (isLocked.value || !drag || drag.kind !== 'subproject' || drag.workId !== workId || !sourceOrder.value) return
-  reorderSubprojectBlocks(
-    sourceOrder.value.work_content_ids,
-    workId,
-    blocksForWork(workId),
-    drag.blockIndex,
-    targetBlockIndex,
-    subprojectMode.value,
-  )
+  const snapshot = cloneSourceOrder(sourceOrder.value)
+  if (
+    reorderSubprojectBlocks(
+      sourceOrder.value.work_content_ids,
+      workId,
+      blocksForWork(workId),
+      drag.blockIndex,
+      targetBlockIndex,
+      subprojectMode.value,
+    )
+  ) {
+    orderUndoStack.value.push(snapshot)
+  }
 }
 </script>
 
@@ -397,7 +509,18 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
           <div v-if="sourceOrder.project_ids.length" class="order-section">
             <h4>项目正文顺序</h4>
             <div v-for="id in sourceOrder.project_ids" :key="id" class="order-group">
-              <b>{{ label(id) }}</b>
+              <div class="group-header-row">
+                <b>{{ label(id) }}</b>
+                <el-button
+                  size="small"
+                  type="danger"
+                  plain
+                  :disabled="isLocked"
+                  @click="removeWholeProject(id)"
+                >
+                  移除整个项目
+                </el-button>
+              </div>
               <div
                 v-for="(child, childIndex) in sourceOrder.project_content_ids[id]"
                 :key="child"
@@ -448,7 +571,18 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
                 </el-tag>
               </div>
               <div v-for="(_, parentKey) in sourceOrder.work_content_ids" :key="parentKey" class="order-group">
-                <b>{{ label(String(parentKey)) }}</b>
+                <div class="group-header-row">
+                  <b>{{ label(String(parentKey)) }}</b>
+                  <el-button
+                    size="small"
+                    type="danger"
+                    plain
+                    :disabled="isLocked"
+                    @click="removeWholeWork(String(parentKey))"
+                  >
+                    移除整段工作经历
+                  </el-button>
+                </div>
                 <div
                   v-for="(block, bIndex) in blocksForWork(String(parentKey))"
                   :key="`${block.type}-${block.groupId ?? 'ov'}-${bIndex}`"
@@ -465,20 +599,32 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
                       {{ block.title }}
                       <small v-if="block.time">（{{ block.time }}）</small>
                     </span>
-                    <div v-if="subprojectMode === 'relevance' && block.type === 'subproject'" class="block-actions">
+                    <div v-if="block.type === 'subproject'" class="block-actions">
+                      <template v-if="subprojectMode === 'relevance'">
+                        <el-button
+                          size="small"
+                          :disabled="isLocked || !canReorderSubprojectBlocks(blocksForWork(String(parentKey)), bIndex, bIndex - 1, subprojectMode)"
+                          @click="moveSubproject(String(parentKey), bIndex, -1)"
+                        >
+                          子项目上移
+                        </el-button>
+                        <el-button
+                          size="small"
+                          :disabled="isLocked || !canReorderSubprojectBlocks(blocksForWork(String(parentKey)), bIndex, bIndex + 1, subprojectMode)"
+                          @click="moveSubproject(String(parentKey), bIndex, 1)"
+                        >
+                          子项目下移
+                        </el-button>
+                      </template>
                       <el-button
+                        v-if="block.groupId"
                         size="small"
-                        :disabled="isLocked || !canReorderSubprojectBlocks(blocksForWork(String(parentKey)), bIndex, bIndex - 1, subprojectMode)"
-                        @click="moveSubproject(String(parentKey), bIndex, -1)"
+                        type="danger"
+                        plain
+                        :disabled="isLocked"
+                        @click="removeWholeWorkSubproject(String(parentKey), block.groupId)"
                       >
-                        子项目上移
-                      </el-button>
-                      <el-button
-                        size="small"
-                        :disabled="isLocked || !canReorderSubprojectBlocks(blocksForWork(String(parentKey)), bIndex, bIndex + 1, subprojectMode)"
-                        @click="moveSubproject(String(parentKey), bIndex, 1)"
-                      >
-                        子项目下移
+                        移除整个子项目
                       </el-button>
                     </div>
                   </div>
@@ -564,8 +710,25 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
             <el-button type="primary" plain :loading="isLocked" :disabled="isLocked" @click="submitOrder">
               应用顺序与删减并导出新版本
             </el-button>
+            <el-button :disabled="isLocked || orderUndoStack.length === 0" @click="undoLastOrderStep">
+              撤销上一步
+            </el-button>
             <el-button :disabled="isLocked || !hasOrderChanges" @click="syncOrderFromResume">
               重置本版改动
+            </el-button>
+            <el-button
+              v-if="canUndoToPrevious"
+              :disabled="isLocked"
+              @click="undoToPreviousVersion"
+            >
+              撤回至上一版（0 Token）
+            </el-button>
+            <el-button
+              v-if="canRestoreOrigin"
+              :disabled="isLocked"
+              @click="restoreOriginVersion"
+            >
+              恢复初始版本（0 Token）
             </el-button>
             <span v-if="removedCount > 0" class="removed-count-hint">
               已暂存移除 {{ removedCount }} 条（仅作用于本次导出版本，不改动事实母版）
@@ -729,6 +892,14 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   background: #fcfdff;
+}
+
+.group-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .work-block {

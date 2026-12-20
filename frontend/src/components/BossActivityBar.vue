@@ -3,17 +3,46 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   BOSS_ACTIVITY_EVENT,
+  clearRiskCooldown,
   getBossDailyActivity,
+  notifyBossActivityChanged,
   type BossDailyActivity,
+  type RiskCooldownStatus,
 } from '../api/settings'
+import { riskCooldownModuleLabel, riskCooldownReasonLabel } from '../utils/labels'
 import { useVisibilityPoll } from '../utils/visibilityPoll'
 
 const route = useRoute()
 const data = ref<BossDailyActivity | null>(null)
 const loading = ref(false)
+const clearingCooldown = ref(false)
 const loadFailed = ref(false)
 let requestSeq = 0
 let disposed = false
+
+function formatCooldownText(cooldown: RiskCooldownStatus): string {
+  const source = riskCooldownModuleLabel(cooldown.module)
+  const reason = riskCooldownReasonLabel(cooldown.reason_code)
+  const mins = Math.max(1, Number(cooldown.remaining_minutes || 0))
+  return `风控冷却中（${source} · ${reason}，剩 ${mins} 分钟）`
+}
+
+async function handleClearCooldown() {
+  if (clearingCooldown.value) return
+  clearingCooldown.value = true
+  try {
+    const nextCooldown = await clearRiskCooldown()
+    if (!disposed && data.value) {
+      data.value = { ...data.value, risk_cooldown: nextCooldown }
+    }
+    notifyBossActivityChanged()
+    await load(true)
+  } finally {
+    if (!disposed) {
+      clearingCooldown.value = false
+    }
+  }
+}
 
 async function load(silent = false) {
   const seq = ++requestSeq
@@ -79,6 +108,22 @@ onBeforeUnmount(() => {
       <span class="activity-chip" :class="`level-${data.sent_level}`">
         已发送 {{ data.sent_today }}/{{ data.sent_limit }}
       </span>
+      <span
+        v-if="data.risk_cooldown?.active"
+        class="activity-chip level-danger risk-cooldown-chip"
+        :title="data.risk_cooldown.message"
+      >
+        {{ formatCooldownText(data.risk_cooldown) }}
+      </span>
+      <button
+        v-if="data.risk_cooldown?.active"
+        type="button"
+        class="cooldown-clear-btn"
+        :disabled="clearingCooldown"
+        @click="handleClearCooldown"
+      >
+        {{ clearingCooldown ? '解除中…' : '解除冷却' }}
+      </button>
     </template>
     <span v-else-if="loadFailed" class="activity-fallback">统计暂不可用</span>
     <span v-else class="activity-fallback">读取中…</span>
@@ -155,6 +200,32 @@ onBeforeUnmount(() => {
 }
 
 .activity-refresh:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.risk-cooldown-chip {
+  font-weight: 700;
+}
+
+.cooldown-clear-btn {
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #b91c1c;
+  background: #fff5f5;
+  border: 1px solid #fca5a5;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.cooldown-clear-btn:hover:not(:disabled) {
+  background: #fee2e2;
+  border-color: #f87171;
+}
+
+.cooldown-clear-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }

@@ -140,3 +140,71 @@ def test_body_rewrite_and_empty_substantive_rejected(tmp_path):
     empty_frozen["resume_selection"]["work_experiences"][0]["fixed_content_ids"] = []
     with pytest.raises(ContractError, match="EMPTY_SUBSTANTIVE_RESUME"):
         validate_resume_only(json.dumps(empty, ensure_ascii=False), empty_frozen, id_maps)
+
+
+def test_conditional_fixed_work_and_subproject_contract(tmp_path):
+    _, _, request = frozen_request(tmp_path)
+    frozen = json.loads(json.dumps(request["frozen_input"]))
+    work = frozen["candidate_facts"]["work_experiences"][0]
+    work["groups"] = [
+        {"id": "g_cand", "title": "候选子项目", "title_kind": "content", "source": {"kind": "manual", "locator": "test"}},
+    ]
+    base_item_id = work["content"][0]["id"]
+    work["content"].extend([
+        {"id": "w_sub_fixed", "text": "子项目内部固定要点", "group_id": "g_cand", "source": {"kind": "manual", "locator": "test"}},
+        {"id": "w_sub_cand", "text": "子项目内部候选要点", "group_id": "g_cand", "source": {"kind": "manual", "locator": "test"}},
+    ])
+    wsel = frozen["resume_selection"]["work_experiences"][0]
+    wsel["fixed"] = False
+    wsel["fixed_content_ids"] = [base_item_id, "w_sub_fixed"]
+    wsel["candidate_content_ids"] = ["w_sub_cand"]
+    wsel["item_display_count"] = 2
+    wsel["group_selections"] = [{"id": "g_cand", "fixed": False, "item_display_count": 2}]
+    frozen["limits"]["work_items"] = 4
+
+    # 1) Candidate work completely omitted -> legal even though it has fixed_content_ids!
+    payload, id_maps = build_resume_model_payload(frozen)
+    omitted_work = {
+        "schema_version": OUTPUT_SCHEMA_VERSION,
+        "project_ids": ["P1"],
+        "project_content_ids": {"P1": ["P1-1"]},
+        "skill_ids": ["S1"],
+        "work_content_ids": {},
+    }
+    choice_omitted, _ = validate_resume_only(json.dumps(omitted_work, ensure_ascii=False), frozen, id_maps)
+    assert choice_omitted.work_content_ids == {}
+
+    # 2) Fixed company with [] and no fixed subprojects -> legal (strategy 1)
+    frozen_fixed_co = json.loads(json.dumps(frozen))
+    frozen_fixed_co["resume_selection"]["work_experiences"][0]["fixed"] = True
+    frozen_fixed_co["resume_selection"]["work_experiences"][0]["fixed_content_ids"] = ["w_sub_fixed"]
+    _, maps_fc = build_resume_model_payload(frozen_fixed_co)
+    empty_co = {
+        "schema_version": OUTPUT_SCHEMA_VERSION,
+        "project_ids": ["P1"],
+        "project_content_ids": {"P1": ["P1-1"]},
+        "skill_ids": ["S1"],
+        "work_content_ids": {"W1": []},
+    }
+    choice_fc, _ = validate_resume_only(json.dumps(empty_co, ensure_ascii=False), frozen_fixed_co, maps_fc)
+    assert choice_fc.work_content_ids == {"w_1": []} or choice_fc.work_content_ids == {work["id"]: []}
+
+    # 3) Selecting candidate subproject's cand item WITHOUT its conditional-fixed item -> rejected!
+    picked_without_fixed = {
+        "schema_version": OUTPUT_SCHEMA_VERSION,
+        "project_ids": ["P1"],
+        "project_content_ids": {"P1": ["P1-1"]},
+        "skill_ids": ["S1"],
+        "work_content_ids": {"W1": ["W1-3"]},
+    }
+    with pytest.raises(ContractError) as exc_info:
+        validate_resume_only(json.dumps(picked_without_fixed, ensure_ascii=False), frozen_fixed_co, maps_fc)
+    assert any("W1-2" in msg for msg in exc_info.value.error_messages)
+
+    # 4) Selecting candidate subproject WITH its conditional-fixed item -> legal!
+    picked_with_fixed = {
+        **picked_without_fixed,
+        "work_content_ids": {"W1": ["W1-2", "W1-3"]},
+    }
+    choice_ok, _ = validate_resume_only(json.dumps(picked_with_fixed, ensure_ascii=False), frozen_fixed_co, maps_fc)
+    assert set(choice_ok.work_content_ids[work["id"]]) == {"w_sub_fixed", "w_sub_cand"}

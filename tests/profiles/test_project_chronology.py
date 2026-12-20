@@ -142,6 +142,9 @@ def test_general_selection_fixed_limits_body_and_frozen_unchanged(tmp_path):
         if mutation == "limit":
             bad["project_ids"].append("P3")
             bad["project_content_ids"]["P3"] = ["P3-1"]
+            trimmed, _ = validate_resume_only(canonical_json(bad), frozen, id_maps)
+            assert trimmed.project_ids == ["old", "new"]
+            continue
         if mutation == "parent":
             bad["project_content_ids"]["P2"] = ["P1-1"]
         with pytest.raises(ContractError):

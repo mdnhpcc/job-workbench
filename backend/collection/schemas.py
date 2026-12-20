@@ -79,6 +79,7 @@ class CollectionSettings(BaseModel):
     refresh_encounter_interval: int = Field(default=5, strict=True, ge=3, le=20)
     skip_headhunter: bool = False
     skip_daily_or_hourly: bool = False
+    skip_inactive_hr: bool = False
 
 
 class CreateTaskRequest(BaseModel):
@@ -120,3 +121,6 @@ class Detail(BaseModel):
     salary: str = ""
     benefits_text: str = ""
     unavailable_reason: str = ""
+    hr_name: str = ""
+    hr_title: str = ""
+    hr_active: str = ""

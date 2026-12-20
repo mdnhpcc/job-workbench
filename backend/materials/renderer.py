@@ -194,14 +194,13 @@ def _render_pdf_to_pngs(
             doc.close()
 
 
-async def _render_allowed_html(
+async def _render_html_on_context(
+    context: Any,
     html_path: Path,
     pdf_path: Path,
-    browser: Path,
     regular: Path,
     bold: Path,
 ) -> None:
-    browser_executable = resolve_render_browser(browser)
     allowed = {html_path.resolve(strict=True).as_uri()}
     if regular.is_file() and bold.is_file():
         regular_uri = regular.resolve(strict=True).as_uri()
@@ -216,56 +215,72 @@ async def _render_allowed_html(
     else:
         font_css = _SYSTEM_FALLBACK_FONT_CSS
     blocked: list[str] = []
-    async with async_playwright() as playwright:
-        launched = await playwright.chromium.launch(executable_path=str(browser_executable), headless=True)
-        try:
-            context = await launched.new_context(service_workers="block")
-            page = await context.new_page()
+    page = await context.new_page()
+    try:
+        async def allow(route: Route) -> None:
+            if route.request.url in allowed:
+                await route.continue_()
+            else:
+                blocked.append(route.request.url)
+                await route.abort("blockedbyclient")
 
-            async def allow(route: Route) -> None:
-                if route.request.url in allowed:
-                    await route.continue_()
-                else:
-                    blocked.append(route.request.url)
-                    await route.abort("blockedbyclient")
+        await page.route("**/*", allow)
+        await page.goto(html_path.resolve(strict=True).as_uri(), wait_until="load")
+        if blocked:
+            raise MaterialRenderError("TEMPLATE_RESOURCE_BLOCKED")
+        if await page.locator('meta[name="pdf-visual-template"][content="visual-master-v2"]').count():
+            from backend.materials.presentation import FACES
 
-            await page.route("**/*", allow)
-            await page.goto(html_path.resolve(strict=True).as_uri(), wait_until="load")
-            if blocked:
-                raise MaterialRenderError("TEMPLATE_RESOURCE_BLOCKED")
-            if await page.locator('meta[name="pdf-visual-template"][content="visual-master-v2"]').count():
-                from backend.materials.presentation import FACES
-
-                faces = [
-                    {"alias": alias, "local": local, "weight": weight, "style": style}
-                    for alias, local, weight, style in FACES.values()
-                ]
-                try:
-                    await page.evaluate(
-                        """async faces => {
+            faces = [
+                {"alias": alias, "local": local, "weight": weight, "style": style}
+                for alias, local, weight, style in FACES.values()
+            ]
+            try:
+                await page.evaluate(
+                    """async faces => {
   for (const f of faces) {
     const font = new FontFace(f.alias, 'local("' + f.local + '")', { weight: f.weight, style: f.style });
     await font.load();
     document.fonts.add(font);
   }
 }""",
-                        faces,
-                    )
-                except Exception as exc:
-                    raise MaterialRenderError("VISUAL_MASTER_FONT_UNAVAILABLE") from exc
-            else:
-                await page.add_style_tag(content=font_css)
-            await page.evaluate("document.fonts.ready")
-            await page.emulate_media(media="print")
-            await page.pdf(
-                path=str(pdf_path),
-                format="A4",
-                print_background=True,
-                prefer_css_page_size=True,
-                margin={"top": "0mm", "right": "0mm", "bottom": "0mm", "left": "0mm"},
-            )
-            if blocked:
-                raise MaterialRenderError("TEMPLATE_RESOURCE_BLOCKED")
+                    faces,
+                )
+            except Exception as exc:
+                raise MaterialRenderError("VISUAL_MASTER_FONT_UNAVAILABLE") from exc
+        else:
+            await page.add_style_tag(content=font_css)
+        await page.evaluate("document.fonts.ready")
+        await page.emulate_media(media="print")
+        await page.pdf(
+            path=str(pdf_path),
+            format="A4",
+            print_background=True,
+            prefer_css_page_size=True,
+            margin={"top": "0mm", "right": "0mm", "bottom": "0mm", "left": "0mm"},
+        )
+        if blocked:
+            raise MaterialRenderError("TEMPLATE_RESOURCE_BLOCKED")
+    finally:
+        await page.close()
+
+
+async def _render_allowed_html(
+    html_path: Path,
+    pdf_path: Path,
+    browser: Path,
+    regular: Path,
+    bold: Path,
+) -> None:
+    browser_executable = resolve_render_browser(browser)
+    async with async_playwright() as playwright:
+        launched = await playwright.chromium.launch(executable_path=str(browser_executable), headless=True)
+        try:
+            context = await launched.new_context(service_workers="block")
+            try:
+                await _render_html_on_context(context, html_path, pdf_path, regular, bold)
+            finally:
+                await context.close()
         finally:
             await launched.close()
 
@@ -323,8 +338,11 @@ def build_resume_markup(content: dict[str, Any]) -> str:
             return items(values)
         output = items([item for item in values if not item.get("group_id")])
         for group in parent["groups"]:
+            group_items = [item for item in values if item.get("group_id") == group["id"]]
+            if not group_items:
+                continue
             output += f'<h4 data-group-id="{html.escape(group["id"], quote=True)}">{html.escape(group["title"], quote=True)}</h4>'
-            output += items([item for item in values if item.get("group_id") == group["id"]])
+            output += items(group_items)
         return output
 
     generic = {"信息", "基本信息", "个人信息"}
@@ -520,6 +538,10 @@ class ResumeRenderer:
             raise MaterialRenderError(f"PAGE_LIMIT_EXCEEDED:{pages}")
         return pages, width, height, _last_page_fill_ratio(pdf_path)
 
+    def measure_session(self, request_id: str) -> "_MeasureSession":
+        """Create a reusable single-browser Chromium session for multiple page-fit measurement probes."""
+        return _MeasureSession(self, request_id)
+
     def measure_pdf(self, request_id: str, content: dict[str, Any], layout: dict[str, Any]) -> tuple[int, float | None]:
         """Measure A4 page count and tail fill ratio cleanly without generating PNG artifacts."""
         output, source_mode = self._compile_html(content, layout)
@@ -634,3 +656,91 @@ class ResumeRenderer:
             ):
                 raise MaterialRenderError("ARTIFACT_INTEGRITY_FAILED")
             self.verify_page(path, str(record["sha256"]))
+
+
+class _MeasureSession:
+    """Reuses a single headless Chromium browser/context across all page-fit probes."""
+
+    def __init__(self, renderer: ResumeRenderer, request_id: str):
+        self._renderer = renderer
+        self._request_id = request_id
+        self._request_root: Path | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._pw_cm: Any = None
+        self._playwright: Any = None
+        self._browser: Any = None
+        self._context: Any = None
+
+    def __enter__(self) -> "_MeasureSession":
+        browser_executable = resolve_render_browser(self._renderer.browser)
+        self._renderer.root.mkdir(parents=True, exist_ok=True)
+        request_root = guarded_child(self._renderer.root, self._request_id)
+        request_root.mkdir(exist_ok=True)
+        self._request_root = request_root
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+        try:
+            async def _open() -> tuple[Any, Any, Any, Any]:
+                pw_cm = async_playwright()
+                pw = await pw_cm.__aenter__()
+                launched = await pw.chromium.launch(executable_path=str(browser_executable), headless=True)
+                context = await launched.new_context(service_workers="block")
+                return pw_cm, pw, launched, context
+
+            self._pw_cm, self._playwright, self._browser, self._context = loop.run_until_complete(_open())
+        except Exception:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def measure(self, content: dict[str, Any], layout: dict[str, Any]) -> tuple[int, float | None]:
+        if self._loop is None or self._context is None or self._request_root is None:
+            raise MaterialRenderError("MEASURE_SESSION_NOT_OPEN")
+        output, source_mode = self._renderer._compile_html(content, layout)
+        with tempfile.TemporaryDirectory(dir=str(self._request_root), prefix="_probe_") as tmpdir:
+            probe_dir = Path(tmpdir)
+            html_path = probe_dir / "resume.html"
+            pdf_path = probe_dir / "resume.pdf"
+            with html_path.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(output)
+            self._loop.run_until_complete(
+                _render_html_on_context(
+                    self._context,
+                    html_path,
+                    pdf_path,
+                    self._renderer.regular,
+                    self._renderer.bold,
+                )
+            )
+            pages, _, _, fill_ratio = self._renderer._inspect_pdf(pdf_path, source_mode, content)
+            return pages, fill_ratio
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            async def _close() -> None:
+                if self._context is not None:
+                    try:
+                        await self._context.close()
+                    except Exception:
+                        pass
+                if self._browser is not None:
+                    try:
+                        await self._browser.close()
+                    except Exception:
+                        pass
+                if self._pw_cm is not None:
+                    try:
+                        await self._pw_cm.__aexit__(None, None, None)
+                    except Exception:
+                        pass
+
+            try:
+                loop.run_until_complete(_close())
+            finally:
+                loop.close()
+        self._context = None
+        self._browser = None
+        self._playwright = None
+        self._pw_cm = None
+        self._loop = None

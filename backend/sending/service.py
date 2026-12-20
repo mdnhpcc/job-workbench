@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from backend.job_bindings import upsert_job_chat_binding
 from backend.observability import RuntimeObservability
 from backend.sending.connector import BeforeActionFailure, JobClosedFailure, SafetyStop, UnknownOutcome
 from backend.sending.repository import SendConflict, SendRepository
@@ -22,6 +23,10 @@ _IMAGE_FALLBACK_NOTICE: dict[str, str] = {
     "IMAGE_INPUT_MISSING": "IMAGE_FALLBACK_NO_UPLOAD",
     "STARTCHAT_REDIRECT_UNAVAILABLE": "IMAGE_FALLBACK_FIRST_CONTACT_POPUP",
 }
+_NON_RETRYABLE_BEFORE_ACTION_CODES: frozenset[str] = frozenset({
+    "HR_ALREADY_CONTACTED_OTHER_JOB",
+})
+_BINDING_KEYS = ("hr_name", "hr_title", "hr_active", "encrypt_boss_id", "observed_company")
 
 
 class SendExecutionActive(RuntimeError):
@@ -51,6 +56,8 @@ class SendService:
         connector: Any,
         execution_lock: threading.Lock,
         *,
+        artifact_cleanup_lock: threading.Lock | None = None,
+        risk_cooldown_store: Any = None,
         observability: RuntimeObservability | None = None,
         policy_store: Any = None,
         adapter_mode: str = "disabled",
@@ -62,12 +69,24 @@ class SendService:
         self.renderer = renderer
         self.connector = connector
         self.execution_lock = execution_lock
+        self.artifact_cleanup_lock = artifact_cleanup_lock
+        self.risk_cooldown_store = risk_cooldown_store
         self.observability = observability
         self.policy_store = policy_store
         self.adapter_mode = adapter_mode
         self._clock = clock
         self._sleep_fn = sleep_fn
         self._rng = rng
+
+    def _ensure_not_in_cooldown(self) -> None:
+        if self.risk_cooldown_store is None:
+            return
+        state = self.risk_cooldown_store.status(clock=self._clock)
+        if state.get("active"):
+            raise SendPolicyBlocked(
+                "RISK_COOLDOWN_ACTIVE",
+                self.risk_cooldown_store.format_block_message(state),
+            )
 
     def _enforce_policy_before_send(self) -> dict[str, Any] | None:
         if self.policy_store is None or self.adapter_mode != "production":
@@ -123,8 +142,10 @@ class SendService:
                 if [{key: task["snapshot"][key] for key in keys} for task in existing] != [{key: item[key] for key in keys} for item in items]:
                     raise SendConflict("IDEMPOTENCY_KEY_CONFLICT")
                 return existing
-            snapshots = self.repository.prepare(items, self.renderer)
-            approved = self.repository.approve(batch_id, snapshots)
+            cleanup_ctx = self.artifact_cleanup_lock if self.artifact_cleanup_lock is not None else nullcontext()
+            with cleanup_ctx:
+                snapshots = self.repository.prepare(items, self.renderer)
+                approved = self.repository.approve(batch_id, snapshots)
             if self.observability is not None:
                 self.observability.log_safety_audit(
                     module="sending",
@@ -145,6 +166,7 @@ class SendService:
                 raise SendConflict("SEND_BATCH_NOT_RUNNABLE")
             if any(task["status"] in {"paused", "needs_review"} for task in tasks):
                 raise SendConflict("BATCH_PAUSED_OR_NEEDS_REVIEW")
+            self._ensure_not_in_cooldown()
             self._enforce_policy_before_send()
             self._run_task_sequence(
                 tasks,
@@ -159,6 +181,7 @@ class SendService:
         if not self.execution_lock.acquire(blocking=False):
             raise SendExecutionActive("EXECUTION_ACTIVE")
         try:
+            self._ensure_not_in_cooldown()
             self._enforce_policy_before_send()
             self._execute(task_id, continued=True)
             return self.repository.task(task_id)
@@ -174,6 +197,7 @@ class SendService:
                 raise SendConflict("BATCH_NEEDS_REVIEW")
             if not any(task["status"] in {"pending", "interrupted", "failed", "paused"} for task in tasks):
                 raise SendConflict("SEND_BATCH_NOT_RUNNABLE")
+            self._ensure_not_in_cooldown()
             self._enforce_policy_before_send()
             self.repository.resume_paused_batch(batch_id)
             tasks = self.repository.batch(batch_id)
@@ -191,12 +215,37 @@ class SendService:
     def cancel_task(self, task_id: str) -> dict[str, Any]:
         return self.repository.cancel_pending(task_id)
 
+    def _persist_binding(self, snapshot: dict[str, Any], binding_info: dict[str, str]) -> None:
+        if not binding_info:
+            return
+        fields = {key: str(binding_info.get(key) or "").strip() for key in _BINDING_KEYS}
+        if not any(fields.values()):
+            return
+        try:
+            upsert_job_chat_binding(
+                self.repository.path,
+                int(snapshot["job_id"]),
+                hr_name=fields["hr_name"],
+                hr_title=fields["hr_title"],
+                hr_active=fields["hr_active"],
+                encrypt_boss_id=fields["encrypt_boss_id"],
+                observed_company=fields["observed_company"],
+                source="sending",
+            )
+        except Exception as exc:
+            logger.warning(
+                "send_binding_persist_failed job_id=%s error_type=%s",
+                snapshot.get("job_id"),
+                type(exc).__name__,
+            )
+
     def _execute(self, task_id: str, *, continued: bool) -> bool:
         task = self.repository.claim(task_id, continued=continued)
         snapshot = task["snapshot"]
         pages = snapshot["pages"] if snapshot["send_images"] else []
         has_text_step = any(s["kind"] == "text" for s in task["steps"])
         fallback_notice_code: str | None = None
+        binding_info: dict[str, str] = {}
         if continued:
             image_steps = [s for s in task["steps"] if s["kind"] == "image"]
             if image_steps and all(
@@ -267,6 +316,13 @@ class SendService:
                         )
                         self.repository.step_failure(task_id, step["id"], str(exc), uncertain=exc.uncertain)
                         self.repository.pause_batch(task_id, str(exc), uncertain=exc.uncertain)
+                        cooldown_state = None
+                        if self.risk_cooldown_store is not None:
+                            cooldown_state = self.risk_cooldown_store.trigger(
+                                "sending",
+                                str(exc),
+                                clock=self._clock,
+                            )
                         if self.observability is not None:
                             self.observability.log_safety_audit(
                                 module="sending",
@@ -275,6 +331,8 @@ class SendService:
                                 event_kind="send_safety_stop",
                                 reason_code=str(exc),
                                 uncertain=bool(exc.uncertain),
+                                cooldown_minutes=cooldown_state.get("remaining_minutes") if cooldown_state else None,
+                                cooldown_until=cooldown_state.get("expires_at") if cooldown_state else None,
                             )
                         return True
                     except JobClosedFailure:
@@ -320,7 +378,7 @@ class SendService:
                             retry + 1,
                         )
                         self.repository.step_failure(task_id, step["id"], code, uncertain=False)
-                        if retry == 1:
+                        if code in _NON_RETRYABLE_BEFORE_ACTION_CODES or retry == 1:
                             self.repository.finish(task_id, success=False, error_code=code)
                             if self.observability is not None:
                                 self.observability.log_safety_audit(
@@ -352,6 +410,11 @@ class SendService:
                             )
                         return False
                     else:
+                        if isinstance(outcome, dict) and isinstance(outcome.get("binding_info"), dict):
+                            for bkey in _BINDING_KEYS:
+                                bval = str(outcome["binding_info"].get(bkey) or "").strip()
+                                if bval:
+                                    binding_info[bkey] = bval
                         if isinstance(outcome, dict) and outcome.get("preset_greeting_used") is True:
                             if step["kind"] == "text":
                                 self.repository.step_success(task_id, step["id"])
@@ -375,6 +438,7 @@ class SendService:
                                 notice_code,
                             )
                             self.repository.finish(task_id, success=True, error_code=notice_code)
+                            self._persist_binding(snapshot, binding_info)
                             if self.observability is not None:
                                 self.observability.log_safety_audit(
                                     module="sending",
@@ -387,6 +451,7 @@ class SendService:
                         self.repository.step_success(task_id, step["id"])
                         break
             self.repository.finish(task_id, success=True, error_code=fallback_notice_code or "")
+            self._persist_binding(snapshot, binding_info)
             if self.observability is not None:
                 self.observability.log_safety_audit(
                     module="sending",

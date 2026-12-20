@@ -22,6 +22,7 @@ from backend.materials.prompts import (
 from backend.preparation.repository import load_valid_preparation
 from backend.profiles.schemas import (
     CandidateFacts,
+    DEFAULT_SECTION_ORDER,
     JobPreferences,
     ResumeSelection,
     canonical_json,
@@ -233,8 +234,8 @@ class MaterialRepository:
                 for project in facts.projects
             }
             for parent in selected.projects:
-                if not parent.fixed:
-                    continue  # Candidate-only constraints apply if that parent is actually selected.
+                if not parent.enabled or not parent.fixed:
+                    continue  # Disabled or candidate-only constraints do not apply at snapshot time.
                 stack = frozen["template_project_tech_stack_ids"].get(parent.id, [])
                 p_limit = parent.item_display_count if parent.item_display_count is not None else frozen["limits"]["project_items"]
                 if (
@@ -393,6 +394,57 @@ class MaterialRepository:
             raise MaterialConflict("BATCH_PREFLIGHT_FAILED") from exc
         return [self.request(item["id"]) for item in prepared]
 
+    @staticmethod
+    def _lineage_restore_orders(
+        cx: sqlite3.Connection,
+        latest_resume: dict[str, Any],
+        *,
+        job_id: int,
+        frozen_sha256: str,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Walk parent_version_id within the same job & frozen snapshot to return (previous_order, origin_order) even after artifact cleanup."""
+        parent_id = latest_resume.get("parent_version_id")
+        if not parent_id:
+            return None, None
+        from backend.materials.materializer import content_choice
+
+        visited = {str(latest_resume.get("id") or "")}
+        previous_order: dict[str, Any] | None = None
+        origin_order: dict[str, Any] | None = None
+        while parent_id:
+            pid = str(parent_id)
+            if pid in visited:
+                break
+            visited.add(pid)
+            row = cx.execute(
+                "SELECT r.id, r.parent_version_id, r.content_json, r.content_sha256, "
+                "m.job_id, m.frozen_input_sha256 "
+                "FROM resume_versions r JOIN material_requests m ON m.id=r.request_id "
+                "WHERE r.id=?",
+                (pid,),
+            ).fetchone()
+            if row is None:
+                break
+            if int(row["job_id"]) != int(job_id) or str(row["frozen_input_sha256"]) != str(frozen_sha256):
+                break
+            content_raw = str(row["content_json"])
+            if sha256_text(content_raw) != str(row["content_sha256"]):
+                break
+            parsed = json.loads(content_raw)
+            if parsed.get("template_flow") != "general-v1":
+                break
+            order = content_choice(parsed).model_dump()
+            order["section_order"] = (
+                list(parsed["section_order"])
+                if isinstance(parsed.get("section_order"), list)
+                else list(DEFAULT_SECTION_ORDER)
+            )
+            if previous_order is None:
+                previous_order = order
+            origin_order = order
+            parent_id = row["parent_version_id"]
+        return previous_order, origin_order
+
     def request(self, request_id: str) -> dict[str, Any]:
         with connect(self.path) as cx:
             row = cx.execute(
@@ -404,28 +456,39 @@ class MaterialRepository:
                 raise KeyError("MATERIAL_REQUEST_NOT_FOUND")
             resumes = cx.execute("SELECT * FROM resume_versions WHERE request_id=? ORDER BY seq", (request_id,)).fetchall()
             greetings = cx.execute("SELECT * FROM greeting_versions WHERE request_id=? ORDER BY seq", (request_id,)).fetchall()
-        out = dict(row)
-        frozen_raw = out.pop("frozen_input_json")
-        if sha256_text(frozen_raw) != out["frozen_input_sha256"]:
-            raise MaterialIntegrityError("MATERIAL_INPUT_HASH_DRIFT")
-        out["frozen_input"] = json.loads(frozen_raw)
-        out["layout"] = json.loads(out.pop("layout_json"))
-        if out["frozen_input"].get("resume_flow") == "general-v1":
-            out["source_fixed_project_content_ids"] = out["frozen_input"].get("template_project_tech_stack_ids", {})
-        for version in resumes:
-            self._available(version)
-        out["artifact_cleanup"] = [
-            {"resume_version_id": x["id"], **json.loads(x["artifact_json"])["cleanup"]}
-            for x in resumes
-            if "cleanup" in json.loads(x["artifact_json"])
-        ]
-        out["resume_versions"] = [self._resume(x) for x in resumes if self._available(x)]
-        available = {value["id"] for value in out["resume_versions"]}
-        out["greeting_versions"] = [
-            self._greeting(x)
-            for x in greetings
-            if x["resume_version_id"] is None or x["resume_version_id"] in available
-        ]
+            out = dict(row)
+            frozen_raw = out.pop("frozen_input_json")
+            if sha256_text(frozen_raw) != out["frozen_input_sha256"]:
+                raise MaterialIntegrityError("MATERIAL_INPUT_HASH_DRIFT")
+            out["frozen_input"] = json.loads(frozen_raw)
+            out["layout"] = json.loads(out.pop("layout_json"))
+            if out["frozen_input"].get("resume_flow") == "general-v1":
+                out["source_fixed_project_content_ids"] = out["frozen_input"].get("template_project_tech_stack_ids", {})
+            for version in resumes:
+                self._available(version)
+            out["artifact_cleanup"] = [
+                {"resume_version_id": x["id"], **json.loads(x["artifact_json"])["cleanup"]}
+                for x in resumes
+                if "cleanup" in json.loads(x["artifact_json"])
+            ]
+            out["resume_versions"] = [self._resume(x) for x in resumes if self._available(x)]
+            available = {value["id"] for value in out["resume_versions"]}
+            out["greeting_versions"] = [
+                self._greeting(x)
+                for x in greetings
+                if x["resume_version_id"] is None or x["resume_version_id"] in available
+            ]
+            if out["resume_versions"] and out["frozen_input"].get("resume_flow") == "general-v1":
+                previous_order, origin_order = self._lineage_restore_orders(
+                    cx,
+                    out["resume_versions"][-1],
+                    job_id=int(out["job_id"]),
+                    frozen_sha256=str(out["frozen_input_sha256"]),
+                )
+                if previous_order is not None:
+                    out["previous_resume_order"] = previous_order
+                if origin_order is not None:
+                    out["origin_resume_order"] = origin_order
         return out
 
     @staticmethod

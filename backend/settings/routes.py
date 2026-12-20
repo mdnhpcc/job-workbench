@@ -24,6 +24,7 @@ from backend.settings.model_config import (
     is_deepseek_official_url,
     validate_model_base_url,
 )
+from backend.settings.risk_cooldown import RiskCooldownStore
 from backend.settings.workspace_prefs import CompanyBlacklistStore, JobNotesStore
 
 
@@ -208,6 +209,34 @@ def _sending_policy_store(request: Request) -> SendingPolicyStore | None:
     return getattr(request.app.state, "sending_policy_store", None)
 
 
+def _risk_cooldown_store(request: Request) -> RiskCooldownStore | None:
+    store = getattr(request.app.state, "risk_cooldown_store", None)
+    if store is not None:
+        return store
+    runtime_cfg = getattr(request.app.state, "runtime_config", None)
+    if runtime_cfg is not None:
+        store = RiskCooldownStore(runtime_cfg.runtime_root)
+        request.app.state.risk_cooldown_store = store
+        return store
+    return None
+
+
+def _read_risk_cooldown_status(request: Request) -> dict[str, Any]:
+    store = _risk_cooldown_store(request)
+    if store is not None:
+        return store.status()
+    return {
+        "active": False,
+        "remaining_seconds": 0,
+        "remaining_minutes": 0,
+        "module": "",
+        "reason_code": "",
+        "triggered_at": "",
+        "expires_at": "",
+        "message": "",
+    }
+
+
 def _policy_response(request: Request, policy: dict[str, Any]) -> dict[str, Any]:
     window_status = evaluate_send_window(policy)
     activity = read_boss_activity_today(
@@ -226,7 +255,28 @@ def _policy_response(request: Request, policy: dict[str, Any]) -> dict[str, Any]
 def boss_activity_today(request: Request):
     store = _sending_policy_store(request)
     limit = store.read()["daily_send_limit"] if store is not None else None
-    return read_boss_activity_today(request.app.state.runtime_config.database_path, daily_send_limit=limit)
+    activity = read_boss_activity_today(request.app.state.runtime_config.database_path, daily_send_limit=limit)
+    activity["risk_cooldown"] = _read_risk_cooldown_status(request)
+    return activity
+
+
+@router.get("/risk-cooldown")
+def get_risk_cooldown(request: Request):
+    return _read_risk_cooldown_status(request)
+
+
+@router.post("/risk-cooldown/clear")
+def clear_risk_cooldown(request: Request):
+    store = _risk_cooldown_store(request)
+    cleared = store.clear() if store is not None else _read_risk_cooldown_status(request)
+    observability = getattr(request.app.state, "observability", None)
+    if observability is not None:
+        observability.log_safety_audit(
+            module="settings",
+            event_kind="risk_cooldown_cleared",
+            reason_code="manual_clear",
+        )
+    return cleared
 
 
 @router.get("/sending-policy")

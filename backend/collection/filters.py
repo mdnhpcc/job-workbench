@@ -67,6 +67,76 @@ _DAILY_OR_HOURLY = re.compile(
     r"(?:/|／|每)(?:小?时|天|日|h(?:our)?\b)|时薪|日薪|日结|按天结算|按小时",
     re.IGNORECASE,
 )
+_INACTIVE_HR_EXPLICIT = re.compile(
+    r"(?:近半年|半年内|半年前|近一年|一年内|一年前|两年前|数月前|多月前|多年前|很久前)活跃|长期未活跃"
+)
+_INACTIVE_HR_YEARS = re.compile(r"^(?:近)?(?P<num>\d+|[一二两三四五六七八九十]+)年(?:前|内)活跃$")
+_INACTIVE_HR_MONTHS_AGO = re.compile(r"^(?P<num>\d+|[一二两三四五六七八九十]+)个?月前活跃$")
+_INACTIVE_HR_MONTHS_WITHIN = re.compile(
+    r"^(?:近(?P<num1>\d+|[一二两三四五六七八九十]+)个?月|(?P<num2>\d+|[一二两三四五六七八九十]+)个?月内)活跃$"
+)
+_INACTIVE_HR_DAYS = re.compile(r"^(?:近)?(?P<num>\d+|[一二两三四五六七八九十]+)[天日](?:前|内)?活跃$")
+_INACTIVE_HR_WEEKS = re.compile(r"^(?:近)?(?P<num>\d+|[一二两三四五六七八九十]+)周(?:前|内)?活跃$")
+_CN_NUMERALS = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+}
+
+
+def _parse_small_number(raw: str) -> int | None:
+    if raw.isdigit():
+        return int(raw)
+    if raw in _CN_NUMERALS:
+        return _CN_NUMERALS[raw]
+    if raw.startswith("十") and len(raw) == 2 and raw[1] in _CN_NUMERALS:
+        return 10 + _CN_NUMERALS[raw[1]]
+    if len(raw) == 2 and raw[1] == "十" and raw[0] in _CN_NUMERALS:
+        return _CN_NUMERALS[raw[0]] * 10
+    if len(raw) == 3 and raw[1] == "十" and raw[0] in _CN_NUMERALS and raw[2] in _CN_NUMERALS:
+        return _CN_NUMERALS[raw[0]] * 10 + _CN_NUMERALS[raw[2]]
+    return None
+
+
+def is_inactive_hr_status(hr_active: str) -> bool:
+    """Return True for explicitly inactive HR statuses beyond 1 month (including BOSS 'N月内活跃' for N>=2)."""
+    text = re.sub(r"\s+", "", str(hr_active or ""))
+    if not text:
+        return False
+    if text in {"在线", "刚刚活跃", "今日活跃", "本日活跃", "昨日活跃", "本周活跃", "本月活跃"}:
+        return False
+    if _INACTIVE_HR_EXPLICIT.search(text):
+        return True
+    year_match = _INACTIVE_HR_YEARS.match(text)
+    if year_match:
+        num = _parse_small_number(year_match.group("num"))
+        return num is not None and num >= 1
+    month_ago_match = _INACTIVE_HR_MONTHS_AGO.match(text)
+    if month_ago_match:
+        num = _parse_small_number(month_ago_match.group("num"))
+        return num is not None and num >= 1
+    month_within_match = _INACTIVE_HR_MONTHS_WITHIN.match(text)
+    if month_within_match:
+        raw_num = month_within_match.group("num1") or month_within_match.group("num2")
+        num = _parse_small_number(raw_num)
+        return num is not None and num >= 2
+    day_match = _INACTIVE_HR_DAYS.match(text)
+    if day_match:
+        num = _parse_small_number(day_match.group("num"))
+        return num is not None and num > 31
+    week_match = _INACTIVE_HR_WEEKS.match(text)
+    if week_match:
+        num = _parse_small_number(week_match.group("num"))
+        return num is not None and num >= 5
+    return False
 
 
 def is_headhunter_or_agency(card: dict) -> bool:

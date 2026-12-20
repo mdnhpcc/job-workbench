@@ -51,6 +51,7 @@ export const findParentSelection = (list: ParentSelection[], id: string): Parent
 export const ensureSelectionDefaults = (facts: CandidateFacts, selection: ResumeSelection): void => {
   selection.target_pages ??= '2'
   selection.work_subproject_order_mode ??= 'chronological'
+  selection.fixed_min_items ??= 3
   for (const work of facts.work_experiences) {
     const workSel = findParentSelection(selection.work_experiences, work.id)
     if (!workSel) continue
@@ -103,18 +104,23 @@ export const findGroupSelection = (
   groupId: string,
 ): GroupSelection | undefined => workSel?.group_selections?.find(item => item.id === groupId)
 
+export const isParentEnabled = (sel?: ParentSelection): boolean => !!sel && sel.enabled !== false
+
+export const isGroupEnabled = (gs?: GroupSelection): boolean => !gs || gs.enabled !== false
+
 export const isWorkSubprojectIncluded = (
   workSel: ParentSelection | undefined,
   work: WorkFact,
   groupId: string,
 ): boolean => {
-  if (!workSel) return false
+  if (!isParentEnabled(workSel)) return false
+  const gs = findGroupSelection(workSel, groupId)
+  if (gs && gs.enabled === false) return false
   const groupItems = work.content.filter(item => item.group_id === groupId)
   if (!groupItems.length) {
-    const gs = findGroupSelection(workSel, groupId)
     return !!gs && gs.item_display_count !== 0
   }
-  const selectedIds = new Set([...workSel.fixed_content_ids, ...workSel.candidate_content_ids])
+  const selectedIds = new Set([...workSel!.fixed_content_ids, ...workSel!.candidate_content_ids])
   return groupItems.some(item => selectedIds.has(item.id))
 }
 
@@ -126,10 +132,13 @@ export const toggleParent = (
 ): void => {
   const idx = list.findIndex(item => item.id === parent.id)
   if (!included) {
-    if (idx >= 0) list.splice(idx, 1)
+    if (idx >= 0) list[idx].enabled = false
     return
   }
-  if (idx >= 0) return
+  if (idx >= 0) {
+    list[idx].enabled = true
+    return
+  }
   if ('company' in parent) {
     const { overviewItems, subprojects } = splitWorkContent(parent)
     const entry: ParentSelection = {
@@ -174,23 +183,24 @@ export const toggleWorkSubproject = (
   workSel.group_selections ??= []
   let gs = findGroupSelection(workSel, groupId)
   const groupItemIds = work.content.filter(item => item.group_id === groupId).map(item => item.id)
-  const groupIdSet = new Set(groupItemIds)
   if (!gs) {
     gs = { id: groupId, fixed: false, item_display_count: Math.min(groupItemIds.length, SELECTION_LIMITS.workItems) }
     workSel.group_selections.push(gs)
   }
   if (included) {
+    gs.enabled = true
     const existing = new Set([...workSel.fixed_content_ids, ...workSel.candidate_content_ids])
-    for (const id of groupItemIds) {
-      if (!existing.has(id)) workSel.candidate_content_ids.push(id)
-    }
-    if ((gs.item_display_count ?? 0) === 0 && groupItemIds.length > 0) {
-      gs.item_display_count = Math.min(groupItemIds.length, SELECTION_LIMITS.workItems)
+    const hasRemembered = groupItemIds.some(id => existing.has(id))
+    if (!hasRemembered) {
+      for (const id of groupItemIds) {
+        workSel.candidate_content_ids.push(id)
+      }
+      if ((gs.item_display_count ?? 0) === 0 && groupItemIds.length > 0) {
+        gs.item_display_count = Math.min(groupItemIds.length, SELECTION_LIMITS.workItems)
+      }
     }
   } else {
-    workSel.fixed_content_ids = workSel.fixed_content_ids.filter(id => !groupIdSet.has(id))
-    workSel.candidate_content_ids = workSel.candidate_content_ids.filter(id => !groupIdSet.has(id))
-    gs.fixed = false
+    gs.enabled = false
   }
 }
 
@@ -212,6 +222,7 @@ export const toggleWorkSubprojectFixed = (
     gs = { id: groupId, fixed, item_display_count: Math.min(groupItems.length, SELECTION_LIMITS.workItems) }
     workSel.group_selections.push(gs)
   } else {
+    if (fixed) gs.enabled = true
     gs.fixed = fixed
   }
   if (fixed && (gs.item_display_count ?? 0) < 1 && groupItems.length > 0) {
@@ -317,10 +328,10 @@ export const estimatePageRange = (
   let maxWorkLines = 0
   for (const work of facts.work_experiences) {
     const workSel = findParentSelection(selection.work_experiences, work.id)
-    if (!workSel) continue
+    if (!isParentEnabled(workSel)) continue
     const { overviewItems, subprojects } = splitWorkContent(work)
-    const fixedSet = new Set(workSel.fixed_content_ids)
-    const candSet = new Set(workSel.candidate_content_ids)
+    const fixedSet = new Set(workSel!.fixed_content_ids)
+    const candSet = new Set(workSel!.candidate_content_ids)
     const ovLimit = effectiveWorkOverviewLimit(selection, workSel)
 
     const ovFixed = overviewItems.filter(item => fixedSet.has(item.id)).slice(0, ovLimit)
@@ -328,27 +339,24 @@ export const estimatePageRange = (
 
     let workMin = 0
     let workMax = 0
-    const hasSubFixed = subprojects.some(sp => findGroupSelection(workSel, sp.group.id)?.fixed)
-    if (workSel.fixed || ovFixed.length > 0 || (hasSubFixed && workSel.fixed)) {
-      workMin += 1.8
+    if (workSel!.fixed) {
+      workMin += 1.8 + ovFixed.reduce((s, item) => s + bulletLines(item.text), 0)
     }
-    workMin += ovFixed.reduce((s, item) => s + bulletLines(item.text), 0)
 
-    let anyMaxInWork = workSel.fixed || ovAll.length > 0
+    let anyMaxInWork = workSel!.fixed || ovAll.length > 0
     workMax += ovAll.reduce((s, item) => s + bulletLines(item.text), 0)
 
     for (const sp of subprojects) {
       const gs = findGroupSelection(workSel, sp.group.id)
+      if (!isGroupEnabled(gs)) continue
       const gLimit = effectiveWorkSubprojectLimit(selection, workSel, sp.group.id)
       const gFixed = sp.items.filter(item => fixedSet.has(item.id)).slice(0, gLimit)
       const gCand = sp.items.filter(item => candSet.has(item.id))
       const gAll = [...gFixed, ...gCand].slice(0, gLimit)
       const spHead = 1.4 + (sp.group.tech_stack ? 1.1 : 0)
-      const spCostMin = workSel.fixed && gs?.fixed
+      const spCostMin = workSel!.fixed && gs?.fixed
         ? spHead + Math.max(gFixed.reduce((s, x) => s + bulletLines(x.text), 0), gAll.length ? bulletLines(gAll[0].text) : 0)
-        : gFixed.length > 0 && workSel.fixed
-          ? spHead + gFixed.reduce((s, x) => s + bulletLines(x.text), 0)
-          : 0
+        : 0
       workMin += spCostMin
 
       if (gAll.length > 0) {
@@ -367,16 +375,16 @@ export const estimatePageRange = (
   const projectCosts: Array<{ fixed: boolean; minCost: number; maxCost: number }> = []
   for (const project of facts.projects) {
     const projSel = findParentSelection(selection.projects, project.id)
-    if (!projSel) continue
+    if (!isParentEnabled(projSel)) continue
     const limit = effectiveProjectItemLimit(selection, projSel)
-    const fixedSet = new Set(projSel.fixed_content_ids)
-    const candSet = new Set(projSel.candidate_content_ids)
+    const fixedSet = new Set(projSel!.fixed_content_ids)
+    const candSet = new Set(projSel!.candidate_content_ids)
     const pFixed = project.content.filter(item => fixedSet.has(item.id)).slice(0, limit)
     const pAll = [...pFixed, ...project.content.filter(item => candSet.has(item.id))].slice(0, limit)
     const headCost = 1.6 + (project.tech_stack ? 1.1 : 0)
-    const minCost = projSel.fixed ? headCost + pFixed.reduce((s, x) => s + bulletLines(x.text), 0) : 0
+    const minCost = projSel!.fixed ? headCost + pFixed.reduce((s, x) => s + bulletLines(x.text), 0) : 0
     const maxCost = headCost + pAll.reduce((s, x) => s + bulletLines(x.text), 0)
-    projectCosts.push({ fixed: projSel.fixed, minCost, maxCost })
+    projectCosts.push({ fixed: projSel!.fixed, minCost, maxCost })
   }
   const fixedProj = projectCosts.filter(p => p.fixed)
   const candProj = projectCosts.filter(p => !p.fixed).sort((a, b) => b.maxCost - a.maxCost)

@@ -60,4 +60,37 @@ describe('collection task stop reason', () => {
     expect(collectionViewSource).toContain('起薪（下限）')
     expect(collectionViewSource).toContain('候选人资料 → 求职偏好')
   })
+
+  it('renders skip_inactive_hr extra filter label, inactive_hr_filtered metric when active, and duplicates count', async () => {
+    const task: CollectionTask = {
+      id: 'test-only', platform: 'boss', fixture_id: 'local-basic', status: 'completed',
+      search: {
+        filter_version: 2, keywords: ['后端'], cities: ['深圳'],
+        accepted_types: [], salary_band: null, experience: [], education: [], company_size: [],
+      },
+      settings: {
+        max_batches_per_combo: 1, delay_multiplier: 1, daily_list_limit: 10, daily_detail_limit: 10,
+        skip_headhunter: true, skip_inactive_hr: true,
+      },
+      progress: { combinations: [], completed_batches: 1, total_batches: 1, quota_date: '2026-12-20', list_used: 1, detail_used: 2 },
+      counts: { batches: 1, scanned: 10, duplicates: 3, filtered: 4, inactive_hr_filtered: 2, detail_success: 3 },
+      created_at: '', updated_at: '', stop_reason: 'confirmed_site_end',
+    }
+    const html = await renderToString(h(TaskProgress, { task, options }))
+    expect(html).toContain('跳过猎头/代招、跳过长期不活跃岗位')
+    expect(html).toContain('重复遇见')
+    expect(html).toContain('>3<')
+    expect(html).toContain('不活跃跳过')
+    expect(html).toContain('>2<')
+
+    // Legacy task without skip_inactive_hr or inactive_hr_filtered hides the extra metric card
+    const legacyTask: CollectionTask = {
+      ...task,
+      settings: { max_batches_per_combo: 1, delay_multiplier: 1, daily_list_limit: 10, daily_detail_limit: 10 },
+      counts: { batches: 1, scanned: 5, duplicates: 1, filtered: 1, detail_success: 3 },
+    }
+    const legacyHtml = await renderToString(h(TaskProgress, { task: legacyTask, options }))
+    expect(legacyHtml).not.toContain('跳过长期不活跃岗位')
+    expect(legacyHtml).not.toContain('不活跃跳过')
+  })
 })
