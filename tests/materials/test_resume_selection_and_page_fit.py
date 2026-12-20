@@ -347,7 +347,15 @@ def test_plan1_priority_tiers_injection_truth_table(tmp_path):
 
 @pytest.fixture
 def short_tmp():
-    root = Path(tempfile.mkdtemp(prefix="bf_"))
+    raw_base = os.environ.get("JOB_WORKBENCH_TASK_ROOT")
+    base = Path(raw_base) if raw_base else (PROJECT_ROOT / "work" / "_pytest_short")
+    if not base.is_absolute():
+        base = PROJECT_ROOT / base
+    base = base.resolve()
+    if not base.is_relative_to(PROJECT_ROOT):
+        base = PROJECT_ROOT / "work" / "_pytest_short"
+    base.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="bf_", dir=str(base)))
     try:
         yield root
     finally:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -272,7 +273,16 @@ def test_dual_work_subproject_order_modes_chronological_default_and_relevance(tm
 
 @pytest.fixture
 def short_tmp():
-    root = Path(tempfile.mkdtemp(prefix="v2_"))
+    project_root = Path(__file__).resolve().parents[2]
+    raw_base = os.environ.get("JOB_WORKBENCH_TASK_ROOT")
+    base = Path(raw_base) if raw_base else (project_root / "work" / "_pytest_short")
+    if not base.is_absolute():
+        base = project_root / base
+    base = base.resolve()
+    if not base.is_relative_to(project_root):
+        base = project_root / "work" / "_pytest_short"
+    base.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="v2_", dir=str(base)))
     try:
         yield root
     finally:

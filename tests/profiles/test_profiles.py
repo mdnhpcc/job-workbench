@@ -24,7 +24,7 @@ def test_initial_schema_has_current_business_tables(tmp_path):
     initialize_database(path)
     with sqlite3.connect(path) as connection:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-        assert tables == set(SCHEMA_TABLES) and len(tables) == 20
+        assert tables == set(SCHEMA_TABLES) and len(tables) == 21
         assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 0  # connection-local; repository enables it
 
