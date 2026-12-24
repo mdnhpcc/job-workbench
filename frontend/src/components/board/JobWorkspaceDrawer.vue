@@ -110,7 +110,7 @@ function handleSelection(item: ApprovalItem | null) {
         >
           总分 {{ job.projection.final_score }}
         </el-tag>
-        <el-tag v-else type="warning" effect="light">已早退</el-tag>
+        <el-tag v-else type="warning" effect="light">预筛淘汰</el-tag>
       </div>
     </template>
 

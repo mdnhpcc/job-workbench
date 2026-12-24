@@ -10,11 +10,25 @@
   "strip_exact_files": [
     "AGENTS.md",
     "config/ag_harness_routing.json",
+    "config/gembridge-spec.md",
+    "docs/completion5-production-adapters.md",
+    "docs/completion5-reuse-provenance.md",
+    "docs/general-version-handoff.md",
+    "docs/pdf-source-reorder.md",
+    "docs/stage3-reuse-provenance.md",
+    "docs/stage4-review-contract.md",
+    "docs/stage5-material-contract.md",
+    "docs/stage5-reuse-provenance.md",
+    "docs/stage6a-reuse-provenance.md",
+    "docs/stage6a-send-contract.md",
+    "docs/stage7a-local-acceptance.md",
     "scripts/ag_harness.py",
+    "scripts/gembridge_workspace.ps1",
     "scripts/sync_public_release.ps1",
     "tests/test_ag_harness.py",
     "tests/test_ag_harness_docs.py",
-    "tests/test_ag_harness_public_sync.py"
+    "tests/test_ag_harness_public_sync.py",
+    "tests/test_gembridge_workspace.py"
   ],
   "strip_prefixes": [
     "docs/harness",
@@ -71,7 +85,11 @@
       "*.ttc"
     ],
     "excluded_exact_names": [
-      "provider-api-key.json"
+      "provider-api-key.json",
+      "gateway.env",
+      ".gembridge-task.md",
+      ".gembridge-result.md",
+      ".gembridge-state.json"
     ]
   },
   "readme_sanitization": {
@@ -106,7 +124,8 @@
       "windows_user_path": "[A-Za-z]:[/\\\\]Users[/\\\\][^/\\\\<>\"'\\s]+",
       "macos_user_path": "(?<![A-Za-z0-9_])/Users/[A-Za-z0-9._-]+/",
       "personal_qq_email": "(?i)\\b\\d{7,12}@qq\\.com\\b",
-      "api_secret_key": "\\bsk-(?!test-)[A-Za-z0-9_-]{20,}\\b"
+      "api_secret_key": "\\bsk-(?!test-)[A-Za-z0-9_-]{20,}\\b",
+      "tailscale_funnel_url": "(?i)https?://[A-Za-z0-9-]+\\.[A-Za-z0-9-]+\\.ts\\.net\\b"
     },
     "allowed_placeholders": [
       "<user>",

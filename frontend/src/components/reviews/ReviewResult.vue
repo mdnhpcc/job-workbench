@@ -35,7 +35,7 @@ function scoreTagType(score: number): 'success' | 'primary' | 'warning' {
       </el-table-column>
       <el-table-column label="匹配分" width="110">
         <template #default="scope">
-          <el-tag v-if="scope.row.status === 'early_exit'" type="warning" effect="plain">已早退</el-tag>
+          <el-tag v-if="scope.row.status === 'early_exit'" type="warning" effect="plain">预筛淘汰</el-tag>
           <el-tag
             v-else-if="scope.row.base_score !== null && scope.row.base_score !== undefined"
             :type="scoreTagType(scope.row.base_score)"

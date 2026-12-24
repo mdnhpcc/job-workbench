@@ -524,7 +524,15 @@ describe('Stage 5B-1 Frontend Refactor, UX Enhancements, and Optimistic Rollback
         expect(collectText(root)).toContain('Python 后端工程师')
       })
 
+      const openMoreMenu = async () => {
+        const moreBtn = findNodes(root, n => n.tag === 'button' && collectText(n).trim() === '更多 ▾')[0]
+        expect(moreBtn).toBeDefined()
+        moreBtn.props.onClick()
+        await Vue.nextTick()
+      }
+
       // 1) Optimistic status change -> reject -> rollback
+      await openMoreMenu()
       const contactBtn = findNodes(root, n => n.tag === 'button' && collectText(n).trim() === '标记已联系')[0]
       expect(contactBtn).toBeDefined()
       contactBtn.props.onClick()
@@ -535,6 +543,7 @@ describe('Stage 5B-1 Frontend Refactor, UX Enhancements, and Optimistic Rollback
       expect(collectText(root)).toContain('共 2 个')
 
       // 2) Optimistic blacklist -> reject -> rollback
+      await openMoreMenu()
       const popconfirm = findNodes(root, n => n.props['data-popconfirm'] === 'true')[0]
       expect(popconfirm).toBeDefined()
       popconfirm.props.onConfirm()
@@ -545,6 +554,7 @@ describe('Stage 5B-1 Frontend Refactor, UX Enhancements, and Optimistic Rollback
       expect(collectText(root)).toContain('共 2 个')
 
       // 3) Optimistic note edit -> reject -> rollback and keep dialog open with error
+      await openMoreMenu()
       const editNoteBtn = findNodes(root, n => n.tag === 'button' && collectText(n).trim() === '编辑备注')[0]
       expect(editNoteBtn).toBeDefined()
       editNoteBtn.props.onClick()
@@ -630,6 +640,11 @@ describe('Stage 5B-1 Frontend Refactor, UX Enhancements, and Optimistic Rollback
       const renderedText = collectText(root)
       expect(renderedText).toContain('当前模型匹配分 70 低于门槛 75')
       expect(renderedText).not.toContain('当前总分')
+
+      const moreBtn = findNodes(root, n => n.tag === 'button' && collectText(n).trim() === '更多 ▾')[0]
+      expect(moreBtn).toBeDefined()
+      moreBtn.props.onClick()
+      await Vue.nextTick()
 
       const interviewBtn = findNodes(root, n => n.tag === 'button' && collectText(n).trim() === '标记可面试')[0]
       const undoBtn = findNodes(root, n => n.tag === 'button' && collectText(n).trim() === '撤回上一步')[0]

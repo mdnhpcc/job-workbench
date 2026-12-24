@@ -45,4 +45,4 @@
 
 项目没有把这些名称或标志用于背书。再分发环境、浏览器、Poppler 或字体前，应同时保留对应发行物中的许可证和第三方声明。
 
-BossHunter 的固定来源包括该 commit 的元数据、`LICENSE`、`pyproject.toml`、`src/bosshunter/collection/platforms/boss.py`，以及补齐任务二只读的 `src/bosshunter/collection/platforms/config.py` 中 20 项 `CITY_CODES` 直接依赖。已批准材料中没有实际 Required Notice 行；许可证正文里的 Yoyodyne 是格式示例。第三阶段选择性重写搜索参数归一化、列表/详情 DOM 抽取、安全信号和可中断等待；补齐任务二仅增补固定城市映射与本项目 Playwright CDP 适配，没有执行或分发上游代码，也没有带入 Patchright、Node 代理、发送能力、个人筛选规则或整套依赖。详情与 SHA-256 见 [第三阶段复用来源](stage3-reuse-provenance.md)。
+BossHunter 的固定来源包括该 commit 的元数据、`LICENSE`、`pyproject.toml`、`src/bosshunter/collection/platforms/boss.py`，以及补齐任务二只读的 `src/bosshunter/collection/platforms/config.py` 中 20 项 `CITY_CODES` 直接依赖。已批准材料中没有实际 Required Notice 行；许可证正文里的 Yoyodyne 是格式示例。第三阶段选择性重写搜索参数归一化、列表/详情 DOM 抽取、安全信号和可中断等待；补齐任务二仅增补固定城市映射与本项目 Playwright CDP 适配，没有执行或分发上游代码，也没有带入 Patchright、Node 代理、发送能力、个人筛选规则或整套依赖。详情与 SHA-256 校验留存内部开发归档。

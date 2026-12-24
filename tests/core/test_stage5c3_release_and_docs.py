@@ -28,6 +28,9 @@ SCREENSHOT_FILES = (
     "docs/screenshots/06-mock-interview.png",
 )
 
+DEMO_GIF_FILE = "docs/screenshots/demo-workflow.gif"
+MAX_DEMO_GIF_BYTES = 3 * 1024 * 1024
+
 DEPRECATED_SCREENSHOT_FILES = (
     "docs/screenshots/03-job-workspace-drawer.png",
     "docs/screenshots/04-settings-chrome-guide.png",
@@ -473,6 +476,7 @@ def test_release_zip_hygiene_and_clean_extract_single_port_launch(tmp_path: Path
             "templates/resume_visual_master_v2.html",
             "config/environment-manifest.json",
             "config/public_export_rules.json",
+            DEMO_GIF_FILE,
             *SCREENSHOT_FILES,
         ):
             assert required in names, f"Missing expected entry in Release ZIP: {required}"
@@ -790,6 +794,16 @@ def test_screenshots_readme_and_third_party_notices_are_valid_and_desensitized()
     for rel in SCREENSHOT_FILES:
         assert rel in readme, f"README.md missing screenshot reference: {rel}"
 
+    gif_path = ROOT / DEMO_GIF_FILE
+    assert gif_path.is_file(), f"Missing demo GIF: {DEMO_GIF_FILE}"
+    assert gif_path.stat().st_size <= MAX_DEMO_GIF_BYTES, f"Demo GIF too large: {gif_path.stat().st_size}"
+    with Image.open(gif_path) as gif_img:
+        assert gif_img.format == "GIF", f"Expected GIF format, got {gif_img.format}"
+        assert getattr(gif_img, "is_animated", False), "Demo GIF must be animated"
+        assert getattr(gif_img, "n_frames", 1) >= 5, f"Demo GIF frame count too low: {getattr(gif_img, 'n_frames', 1)}"
+        assert gif_img.size[0] >= 800, f"Demo GIF width too small: {gif_img.size}"
+    assert DEMO_GIF_FILE in readme, f"README.md missing demo GIF reference: {DEMO_GIF_FILE}"
+
     for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", readme):
         clean_target = target.split("#", 1)[0].strip()
         if not clean_target or "://" in clean_target:
@@ -797,6 +811,10 @@ def test_screenshots_readme_and_third_party_notices_are_valid_and_desensitized()
         assert (ROOT / clean_target).resolve().exists(), f"Broken README link: {target}"
 
     notices = (ROOT / "docs/third-party-notices.md").read_text(encoding="utf-8")
+    assert "stage3-reuse-provenance.md" not in notices, "Broken internal link reference in third-party-notices.md"
+    for target in _extract_markdown_local_links(notices):
+        resolved = (ROOT / "docs" / target).resolve()
+        assert resolved.exists(), f"Broken third-party-notices.md link: {target}"
     for token in (
         "Microsoft YaHei",
         "SIL Open Font License 1.1",
@@ -838,3 +856,196 @@ def test_connectivity_mode_disabled_guidance_mentions_launcher_and_production() 
     assert "当前运行模式为「已禁用」" in res["message"]
     assert "启动工作台.bat" in res["message"]
     assert "production" in res["message"]
+
+
+INTERNAL_DEV_DOCS = (
+    "docs/completion5-production-adapters.md",
+    "docs/completion5-reuse-provenance.md",
+    "docs/general-version-handoff.md",
+    "docs/pdf-source-reorder.md",
+    "docs/stage3-reuse-provenance.md",
+    "docs/stage4-review-contract.md",
+    "docs/stage5-material-contract.md",
+    "docs/stage5-reuse-provenance.md",
+    "docs/stage6a-reuse-provenance.md",
+    "docs/stage6a-send-contract.md",
+    "docs/stage7a-local-acceptance.md",
+)
+
+PUBLIC_DOC_FILES = (
+    "docs/environment.md",
+    "docs/third-party-notices.md",
+    DEMO_GIF_FILE,
+    *SCREENSHOT_FILES,
+)
+
+
+def _extract_markdown_local_links(markdown_text: str) -> list[str]:
+    targets: list[str] = []
+    for raw in re.findall(r"\[[^\]]*\]\(([^)]+)\)", markdown_text):
+        clean = raw.split("#", 1)[0].strip()
+        if not clean or "://" in clean:
+            continue
+        norm = clean.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        targets.append(norm)
+    return targets
+
+
+def _resolve_repo_relative_link(base_dir: str, link: str) -> str:
+    import posixpath
+
+    return posixpath.normpath(posixpath.join(base_dir, link)) if base_dir else posixpath.normpath(link)
+
+
+def test_internal_dev_docs_stripped_from_public_export_and_readme_refactored(tmp_path: Path) -> None:
+    rules = json.loads((ROOT / "config/public_export_rules.json").read_text(encoding="utf-8"))
+    strip_exact = set(rules["strip_exact_files"])
+    for rel in INTERNAL_DEV_DOCS:
+        assert rel in strip_exact, f"Internal dev doc missing from strip_exact_files: {rel}"
+
+    # 1. Private repo retains all internal dev docs intact
+    if (ROOT / "AGENTS.md").is_file():
+        for rel in INTERNAL_DEV_DOCS:
+            assert (ROOT / rel).is_file(), f"Private repo must retain internal dev doc: {rel}"
+
+    # 2. README first-screen conversion & terminology checks
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    first_screen = "\n".join(readme.splitlines()[:35])
+    assert "¥0.01" in first_screen
+    assert "0-Token" in first_screen
+    assert "PolyForm Noncommercial 1.0.0" in first_screen
+    assert "docs/screenshots/03-resume-workspace.png" in first_screen
+    assert "docs/screenshots/04-review-detail.png" in first_screen
+    assert "早退" not in readme
+    for rel in INTERNAL_DEV_DOCS:
+        assert rel not in readme, f"README.md must not reference stripped internal doc: {rel}"
+
+    # 3. Release ZIP strips all 11 internal dev docs while keeping public docs & all README links valid
+    ps51 = _powershell51()
+    zip_out = tmp_path / "t02-release-check.zip"
+    zip_res = subprocess.run(
+        [
+            ps51,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(ROOT / "scripts/build_release_zip.ps1"),
+            "-OutputPath",
+            str(zip_out),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    assert zip_res.returncode == 0, f"stderr={zip_res.stderr}\nstdout={zip_res.stdout}"
+    with zipfile.ZipFile(zip_out, "r") as zf:
+        names = {n.replace("\\", "/") for n in zf.namelist()}
+        for rel in INTERNAL_DEV_DOCS:
+            assert rel not in names, f"Internal dev doc leaked into Release ZIP: {rel}"
+        for rel in PUBLIC_DOC_FILES:
+            assert rel in names, f"Public doc missing from Release ZIP: {rel}"
+        zip_readme = zf.read("README.md").decode("utf-8")
+        assert "AGENTS.md" not in zip_readme
+        assert "早退" not in zip_readme
+        assert DEMO_GIF_FILE in zip_readme
+        for target in _extract_markdown_local_links(zip_readme):
+            assert target in names, f"Broken README link inside Release ZIP: {target}"
+        zip_notices = zf.read("docs/third-party-notices.md").decode("utf-8")
+        assert "stage3-reuse-provenance.md" not in zip_notices
+        for target in _extract_markdown_local_links(zip_notices):
+            resolved = _resolve_repo_relative_link("docs", target)
+            assert resolved in names, f"Broken third-party-notices.md link inside Release ZIP: {target} -> {resolved}"
+
+    # 4. Sandbox sync_public_release.ps1 strips all 11 internal dev docs and keeps every README link valid
+    sync_script = ROOT / "scripts/sync_public_release.ps1"
+    if sync_script.is_file():
+        sandbox = tmp_path / "public_docs_sync_sandbox"
+        sandbox.mkdir(parents=True)
+
+        def _git(*args: str) -> str:
+            proc = subprocess.run(
+                ["git", "-C", str(sandbox), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=True,
+            )
+            return proc.stdout
+
+        _git("init", "-b", "main")
+        _git("config", "user.name", "Local Dev")
+        _git("config", "user.email", "local@example.invalid")
+
+        for copy_rel in (
+            "README.md",
+            "LICENSE",
+            "config/public_export_rules.json",
+            "templates/resume_visual_master_v2.html",
+            *PUBLIC_DOC_FILES,
+        ):
+            dst = sandbox / copy_rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / copy_rel, dst)
+        for rel in INTERNAL_DEV_DOCS:
+            dst = sandbox / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(f"# internal {rel}\n", encoding="utf-8")
+
+        _git("add", "-A")
+        _git("commit", "-m", "初始化内部文档过滤测试仓")
+        _git("checkout", "--orphan", "public-release")
+        _git("rm", "-rf", ".")
+        (sandbox / "README.md").write_text("# Old\n", encoding="utf-8")
+        _git("add", "-A")
+        _git("commit", "-m", "初始化公开分支")
+        _git("checkout", "main")
+
+        sync_res = subprocess.run(
+            [
+                ps51,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(sync_script),
+                "-RepoRoot",
+                str(sandbox),
+                "-CommitMessage",
+                "验证内部研发文档过滤同步",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+        assert sync_res.returncode == 0, f"stderr={sync_res.stderr}\nstdout={sync_res.stdout}"
+        pub_files = set(
+            _git("-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "public-release").splitlines()
+        )
+        for rel in INTERNAL_DEV_DOCS:
+            assert rel not in pub_files, f"Internal dev doc leaked into public-release: {rel}"
+        for rel in PUBLIC_DOC_FILES:
+            assert rel in pub_files, f"Public doc missing from public-release: {rel}"
+        pub_readme = _git("show", "public-release:README.md")
+        assert "AGENTS.md" not in pub_readme
+        assert "早退" not in pub_readme
+        assert DEMO_GIF_FILE in pub_readme
+        for target in _extract_markdown_local_links(pub_readme):
+            assert target in pub_files, f"Broken README link inside public-release: {target}"
+        pub_notices = _git("show", "public-release:docs/third-party-notices.md")
+        assert "stage3-reuse-provenance.md" not in pub_notices
+        for target in _extract_markdown_local_links(pub_notices):
+            resolved = _resolve_repo_relative_link("docs", target)
+            assert resolved in pub_files, f"Broken third-party-notices.md link inside public-release: {target} -> {resolved}"
+

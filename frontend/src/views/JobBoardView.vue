@@ -9,27 +9,20 @@ import BoardBatchProgress from '../components/board/BoardBatchProgress.vue'
 import { createBoardBatchController } from '../components/board/boardBatchController'
 import { createBoardMonitorController } from '../components/board/boardMonitorController'
 import BoardToolbar from '../components/board/BoardToolbar.vue'
+import BoardTopNConfirmDialog from '../components/board/BoardTopNConfirmDialog.vue'
+import { createBoardTopNController } from '../components/board/boardTopN'
 import BoardJobCard from '../components/board/BoardJobCard.vue'
 import JobNoteDialog from '../components/board/JobNoteDialog.vue'
 import ReviewDetailDrawer from '../components/reviews/ReviewDetailDrawer.vue'
 import JobWorkspaceDrawer, { type WorkspaceTab } from '../components/board/JobWorkspaceDrawer.vue'
 import SendQueue from '../components/sending/SendQueue.vue'
-import { approveSending, runSendingBatch, sendingConfig, setFollowup } from '../api/sending'
+import { approveSending, recentSending, runSendingBatch, sendingConfig, setFollowup } from '../api/sending'
 import { addCompanyBlacklist, notifyBossActivityChanged, saveJobNote, type JobNote } from '../api/settings'
 import {
-  applyOptimisticCompanyBlacklist,
-  applyOptimisticNotePatch,
-  applyOptimisticStatusTransition,
-  buildBatchGreetingApproval,
-  captureBoardSnapshot,
-  createReviewDetailController,
-  formatBoardEmptyDescription,
-  loadInitialBoardState,
-  normalizedCompanyKey,
-  parseFocusQuery,
-  parseStatusQuery,
-  saveBoardViewState,
-  syncApprovedWithBoard,
+  applyOptimisticCompanyBlacklist, applyOptimisticNotePatch, applyOptimisticStatusTransition,
+  buildBatchGreetingApproval, captureBoardSnapshot, createReviewDetailController,
+  formatBoardEmptyDescription, loadInitialBoardState, normalizedCompanyKey,
+  parseFocusQuery, parseStatusQuery, saveBoardViewState, syncApprovedWithBoard,
 } from '../components/board/boardHelpers'
 import type { MaterialRequestKind } from '../types/materials'
 import type { BoardItem } from '../types/reviews'
@@ -67,18 +60,12 @@ const sendModeMessage = ref('运行模式：已禁用。发送适配器已禁用
 const materialMode = ref<'disabled' | 'fixture' | 'production'>('disabled')
 const blacklistingCompanies = ref(new Set<string>())
 const reviewDetail = createReviewDetailController(reviewItem)
-const workspace = reactive<{
-  open: boolean
-  tab: WorkspaceTab
-  snapshot: (BoardItem & { followup: Followup }) | null
-}>({ open: false, tab: 'materials', snapshot: null })
-const noteDialog = reactive<{
-  open: boolean
-  job: (BoardItem & { followup: Followup }) | null
-  draft: string
-  saving: boolean
-  error: string
-}>({ open: false, job: null, draft: '', saving: false, error: '' })
+const workspace = reactive<{ open: boolean; tab: WorkspaceTab; snapshot: (BoardItem & { followup: Followup }) | null }>({
+  open: false, tab: 'materials', snapshot: null,
+})
+const noteDialog = reactive<{ open: boolean; job: (BoardItem & { followup: Followup }) | null; draft: string; saving: boolean; error: string }>({
+  open: false, job: null, draft: '', saving: false, error: '',
+})
 
 const emptyStateDescription = computed(() => formatBoardEmptyDescription(search.value, status.value))
 const workspaceJob = computed(() =>
@@ -126,6 +113,7 @@ const batchCtrl = createBoardBatchController({
   onSendCountIncrease: () => notifyBossActivityChanged(),
   onSendingComplete: () => { queueKey.value++; notifyBossActivityChanged(); void refreshStatusCounts(); void load(true) },
 })
+const anyBatchRunning = computed(() => batching.value || sendBusy.value || batchCtrl.progress.value?.status === 'running')
 
 const monitor = createBoardMonitorController({
   getSendMode: () => sendMode.value,
@@ -135,13 +123,11 @@ const monitor = createBoardMonitorController({
 })
 
 function resetSelection(clearData = true) {
-  selected.value = []
-  approved.value = {}
-  workspace.open = false
+  selected.value = []; approved.value = {}; workspace.open = false
   if (clearData) data.value = null
 }
 
-function change() { page.value = 1; resetSelection(); void refreshStatusCounts(); void load() }
+function change() { page.value = 1; resetSelection(); topN.closeDialog(); void refreshStatusCounts(); void load() }
 function clearSearch() { search.value = ''; change() }
 function switchToPendingContact() { status.value = 'pending_contact'; change() }
 function changePage(value: number) { if (value !== page.value) { page.value = value; resetSelection(); void load() } }
@@ -178,24 +164,22 @@ const openWorkspaceDrawer = (item: BoardItem & { followup: Followup }, tab: Work
   workspace.snapshot = item; workspace.tab = tab; workspace.open = true
 }
 
-async function batch(requestKind: MaterialRequestKind = 'both') {
+async function submitMaterialBatch(jobIds: number[], requestKind: MaterialRequestKind = 'both') {
+  if (!jobIds.length || materialMode.value === 'disabled' || anyBatchRunning.value) return
   batching.value = true; batchMessage.value = ''; error.value = ''
   try {
     const mode = materialMode.value === 'production' ? 'production' : 'fake'
-    const created = await createMaterialBatch(selected.value, { mode, request_kind: requestKind })
+    const created = await createMaterialBatch(jobIds, { mode, request_kind: requestKind })
     for (const item of created) { batchedMaterials.value[item.job_id] = item.id; bumpMaterialTick(item.job_id) }
     const createdJobs = new Set(created.map(item => item.job_id))
     selected.value = selected.value.filter(jobId => !createdJobs.has(jobId))
     const label = materialRequestKindLabel(requestKind)
     if (created.length) batchCtrl.trackMaterials(label, created.map(item => item.id), created.map(item => item.job_id))
     else batchMessage.value = `已将 0 个岗位加入「${label}」队列`
-  } catch (value) {
-    error.value = value instanceof Error ? materialErrorLabel(value.message) : '批量入队失败'
-  } finally {
-    batching.value = false
-  }
+  } catch (value) { error.value = value instanceof Error ? materialErrorLabel(value.message) : '批量入队失败' }
+  finally { batching.value = false }
 }
-
+const batch = (requestKind: MaterialRequestKind = 'both') => submitMaterialBatch(selected.value, requestKind)
 const toggle = (jobId: number, checked: boolean) => {
   selected.value = checked ? [...selected.value, jobId] : selected.value.filter(value => value !== jobId)
 }
@@ -210,25 +194,38 @@ const toggleApproval = (item: BoardItem & { followup: Followup }, checked: boole
   const next = buildBatchGreetingApproval(item)
   if (next) selectApproval(item.job_id, next)
 }
-
-async function confirmBatch() {
-  const items = Object.values(approved.value).map(item => ({ ...item, send_images: false }))
-  if (!items.length || sendMode.value === 'disabled') return
+async function submitSendingApprovals(rawItems: ApprovalItem[], clearAllApproved = false) {
+  const items = rawItems.map(item => ({ ...item, send_images: false }))
+  if (!items.length || sendMode.value === 'disabled' || anyBatchRunning.value) return
   sendBusy.value = true; batchMessage.value = ''; error.value = ''
   let finishTracking: (() => Promise<void>) | null = null
   try {
     const tasks = await approveSending(items)
-    finishTracking = batchCtrl.startSending(tasks[0].batch_id, tasks.length)
-    await runSendingBatch(tasks[0].batch_id)
-    approved.value = {}
-  } catch (value) {
-    error.value = value instanceof Error ? value.message : '批量确认失败'
-  } finally {
+    if (tasks.length) { finishTracking = batchCtrl.startSending(tasks[0].batch_id, tasks.length); await runSendingBatch(tasks[0].batch_id) }
+    if (clearAllApproved) approved.value = {}
+    else {
+      const sentIds = new Set(items.map(item => item.job_id))
+      approved.value = Object.fromEntries(Object.entries(approved.value).filter(([k]) => !sentIds.has(Number(k))))
+    }
+  } catch (value) { error.value = value instanceof Error ? value.message : '批量确认失败' }
+  finally {
     if (finishTracking) await finishTracking()
-    queueKey.value++; notifyBossActivityChanged(); void refreshStatusCounts(); void load(true)
-    sendBusy.value = false
+    queueKey.value++; notifyBossActivityChanged(); void refreshStatusCounts(); void load(true); sendBusy.value = false
   }
 }
+async function confirmBatch() {
+  const items = Object.values(approved.value).map(item => ({ ...item, send_images: false }))
+  await submitSendingApprovals(items, true)
+}
+
+const topN = createBoardTopNController({
+  getStatus: () => status.value, getSearch: () => search.value, getSort: () => sort.value,
+  getMaterialMode: () => materialMode.value, getSendMode: () => sendMode.value, isBatchBusy: () => anyBatchRunning.value,
+  fetchBoardPage: boardPage, fetchRecentSending: recentSending,
+  executeMaterialBatch: jobIds => submitMaterialBatch(jobIds, 'greeting'),
+  executeSendingBatch: items => submitSendingApprovals(items, false),
+  notifyInfo: message => ElMessage.info(message), onError: message => { error.value = message }, clearError: () => { error.value = '' },
+})
 
 function handleQueueUpdated() { notifyBossActivityChanged(); void refreshStatusCounts(); void load(true) }
 
@@ -325,16 +322,14 @@ onBeforeUnmount(() => { monitor.dispose(); batchCtrl.dispose(); gate.invalidate(
       v-model:status="status" v-model:search="search" v-model:sort="sort"
       :status-counts="statusCounts" :data="data" :selected-count="selected.length" :approved-count="Object.keys(approved).length"
       :material-mode="materialMode" :send-mode="sendMode" :send-mode-message="sendModeMessage"
-      :batching="batching" :send-busy="sendBusy" :scanning-replies="monitor.scanningReplies.value"
+      :batching="batching" :send-busy="sendBusy" :any-batch-running="anyBatchRunning"
+      :top-n="topN.topN.value" :top-n-preparing="topN.preparingKind.value" :scanning-replies="monitor.scanningReplies.value"
       :sending-policy="monitor.sendingPolicy.value" :send-window-status-text="monitor.sendWindowStatusText.value" :monitor-status-text="monitor.monitorStatusText.value"
       :error="error" :safety-alert="monitor.monitorState.value?.safety_alert ?? ''" :scan-notice="monitor.scanNotice.value" :batch-message="batchMessage"
       @change="change" @batch="batch" @confirm-batch="confirmBatch" @refresh-replies="monitor.refreshReplies"
+      @update:top-n="topN.setTopN" @topn-greeting="topN.openGreetingPreview" @topn-send="topN.openSendPreview"
     />
-    <BoardBatchProgress
-      v-if="batchCtrl.progress.value"
-      :progress="batchCtrl.progress.value"
-      @dismiss="batchCtrl.dismiss"
-    />
+    <BoardBatchProgress v-if="batchCtrl.progress.value" :progress="batchCtrl.progress.value" @dismiss="batchCtrl.dismiss" />
     <div v-if="loading && !data" class="board-skeleton" aria-label="看板加载中">
       <div v-for="n in 3" :key="n" class="job-card skeleton-card"><el-skeleton :rows="4" animated /></div>
     </div>
@@ -382,6 +377,12 @@ onBeforeUnmount(() => { monitor.dispose(); batchCtrl.dispose(); gate.invalidate(
       v-model="noteDialog.open" v-model:draft="noteDialog.draft"
       :job="noteDialog.job" :saving="noteDialog.saving" :error="noteDialog.error"
       @clear-error="noteDialog.error = ''" @save="saveNoteDialog"
+    />
+    <BoardTopNConfirmDialog
+      v-if="topN.dialogOpen.value" :model-value="topN.dialogOpen.value" :preview="topN.preview.value"
+      :submitting="topN.submitting.value" :disabled="anyBatchRunning"
+      :sending-policy="monitor.sendingPolicy.value" :send-window-status-text="monitor.sendWindowStatusText.value"
+      @update:model-value="topN.setDialogOpen" @confirm="topN.confirm"
     />
   </section>
 </template>

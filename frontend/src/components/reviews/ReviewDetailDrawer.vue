@@ -85,10 +85,10 @@ function scoreBarWidth(score: number, key: string): string {
 
       <div v-if="detail.review && detail.review.decision_type === 'early_exit'" class="early-exit-card">
         <div class="card-head">
-          <h3>早退判定结果</h3>
+          <h3>预筛淘汰判定结果</h3>
           <el-tag type="warning">{{ earlyExitTypeLabel(detail.review.early_exit_type ?? '') }}</el-tag>
         </div>
-        <p><b>早退原因：</b>{{ detail.review.early_exit_reason }}</p>
+        <p><b>淘汰原因：</b>{{ detail.review.early_exit_reason }}</p>
       </div>
 
       <template v-else-if="detail.review">

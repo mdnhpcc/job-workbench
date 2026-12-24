@@ -72,30 +72,19 @@ function onUploadChange(uploadFile: UploadFile) {
   reasons.value = {}
 }
 
-async function firstConfirm() {
-  if (!file.value) return
+async function confirmAndParse() {
+  if (!file.value || preview.value) return
   busy.value = true
   try {
-    intent.value = (await createImportIntent(file.value.name, file.value.size)).intent_token
-    ElMessage.warning('尚未读取文件。请核对替换说明后再次确认。')
-  } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : '无法创建导入意向')
-  } finally {
-    busy.value = false
-  }
-}
-
-async function secondConfirm() {
-  if (!file.value || !intent.value) return
-  busy.value = true
-  try {
+    const token = (await createImportIntent(file.value.name, file.value.size)).intent_token
+    intent.value = token
     const bytes = new Uint8Array(await file.value.arrayBuffer())
     readCount.value++
     let binary = ''
     for (let i = 0; i < bytes.length; i += 0x8000) {
       binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
     }
-    preview.value = await createImportPreview(intent.value, file.value.name, btoa(binary), 'model')
+    preview.value = await createImportPreview(token, file.value.name, btoa(binary), 'model')
     emit('loaded', structuredClone(toRaw(preview.value)))
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '导入解析失败')
@@ -123,7 +112,7 @@ async function classify() {
     <h2>导入并审核</h2>
     <el-steps :active="importStep" simple finish-status="success" class="import-steps">
       <el-step title="1. 选择简历文件" />
-      <el-step title="2. 二次确认读取" />
+      <el-step title="2. 解析简历内容" />
       <el-step title="3. 审核并 AI 归类" />
     </el-steps>
     <el-alert
@@ -144,11 +133,8 @@ async function classify() {
       <span v-else class="upload-hint">未选择文件</span>
     </div>
     <div class="actions">
-      <el-button :disabled="!file || !!intent" :loading="busy" @click="firstConfirm">
-        第一次确认：仅创建意向，不读取文件
-      </el-button>
-      <el-button type="primary" :disabled="!intent || !!preview" :loading="busy" @click="secondConfirm">
-        第二次确认：读取并解析
+      <el-button type="primary" :disabled="!file || !!preview" :loading="busy" @click="confirmAndParse">
+        确认导入并解析
       </el-button>
     </div>
     <div v-if="preview" class="preview">

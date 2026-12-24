@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElAlert, ElButton, ElCheckbox, ElPopconfirm, ElTag } from 'element-plus'
 import type { BoardStatus } from '../../api/reviews'
 import type { HrReplyItem } from '../../api/monitoring'
@@ -61,6 +61,47 @@ const jobMetaPrefix = computed(() =>
     .filter(Boolean)
     .join(' · '),
 )
+
+const moreOpen = ref(false)
+const menuWrapRef = ref<HTMLElement | null>(null)
+
+function handleDocumentClick(event: MouseEvent) {
+  if (!moreOpen.value) return
+  const target = event.target as Node | null
+  if (menuWrapRef.value && target && !menuWrapRef.value.contains(target)) {
+    moreOpen.value = false
+  }
+}
+
+function handleDocumentKeydown(event: KeyboardEvent) {
+  if (moreOpen.value && event.key === 'Escape') {
+    moreOpen.value = false
+  }
+}
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', handleDocumentClick)
+    document.addEventListener('keydown', handleDocumentKeydown)
+  }
+})
+
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('click', handleDocumentClick)
+    document.removeEventListener('keydown', handleDocumentKeydown)
+  }
+})
+
+function handleMenuStatusChange(action: FollowupAction) {
+  moreOpen.value = false
+  emit('change-status', props.item.job_id, action, props.item.followup.version_seq)
+}
+
+function handleBlacklistConfirm() {
+  moreOpen.value = false
+  emit('blacklist-company', props.item)
+}
 </script>
 
 <template>
@@ -94,7 +135,7 @@ const jobMetaPrefix = computed(() =>
         <h2>{{ item.title }}</h2>
         <p class="job-meta tabular-nums">{{ jobMetaPrefix ? `${jobMetaPrefix} · ` : '' }}岗位 #{{ item.job_id }}</p>
         <div class="job-tags">
-          <el-tag v-if="item.review.decision_type === 'early_exit'" type="warning">已早退</el-tag>
+          <el-tag v-if="item.review.decision_type === 'early_exit'" type="warning">预筛淘汰</el-tag>
           <el-tag v-else type="success">{{ BOARD_STATUS_LABELS[item.followup.status] }}</el-tag>
           <el-tag v-if="approved" type="primary">已加入批量发送</el-tag>
           <el-tag v-if="item.send_type" type="info">
@@ -112,7 +153,7 @@ const jobMetaPrefix = computed(() =>
           class="score score-early tabular-nums"
         >
           <b>—</b>
-          <span>已早退</span>
+          <span>预筛淘汰</span>
         </div>
         <div v-else class="score tabular-nums">
           <b>{{ item.projection.final_score }}</b>
@@ -137,7 +178,7 @@ const jobMetaPrefix = computed(() =>
       <p class="reason">
         <b>{{ earlyExitTypeLabel(item.review.early_exit_type ?? '') }}：</b>{{ item.review.early_exit_reason }}
       </p>
-      <div class="early-exit-actions" role="group" aria-label="早退岗位操作">
+      <div class="early-exit-actions" role="group" aria-label="预筛淘汰岗位操作">
         <el-button size="small" @click="emit('open-note', item)">
           {{ item.note?.content ? '编辑备注' : '备注' }}
         </el-button>
@@ -208,15 +249,6 @@ const jobMetaPrefix = computed(() =>
       <p class="reason">{{ item.review.primary_reason }}</p>
       <div class="followup" role="group" aria-label="岗位操作">
         <el-button
-          v-for="action in FOLLOWUP_ACTIONS_BY_STATUS[item.followup.status]"
-          :key="action"
-          size="small"
-          :disabled="changingFollowup"
-          @click="emit('change-status', item.job_id, action, item.followup.version_seq)"
-        >
-          {{ followupActionLabel(item.followup.status, action) }}
-        </el-button>
-        <el-button
           size="small"
           type="primary"
           plain
@@ -238,26 +270,58 @@ const jobMetaPrefix = computed(() =>
         >
           模拟面试
         </el-button>
-        <el-button size="small" @click="emit('open-note', item)">
-          {{ item.note?.content ? '编辑备注' : '备注' }}
-        </el-button>
-        <el-popconfirm
-          confirm-button-text="确认拉黑"
-          cancel-button-text="取消"
-          title="加入公司黑名单后，该公司将在采集、精筛和看板中全部隐藏（可在设置中移出恢复），确认拉黑？"
-          @confirm="emit('blacklist-company', item)"
-        >
-          <template #reference>
+        <div ref="menuWrapRef" class="more-menu-wrap">
+          <el-button
+            size="small"
+            class="more-menu-trigger"
+            :aria-expanded="moreOpen"
+            aria-haspopup="menu"
+            @click="moreOpen = !moreOpen"
+          >
+            更多 ▾
+          </el-button>
+          <div v-if="moreOpen" class="more-menu-panel" role="menu">
+            <el-button
+              v-for="action in FOLLOWUP_ACTIONS_BY_STATUS[item.followup.status]"
+              :key="action"
+              size="small"
+              role="menuitem"
+              class="more-menu-item"
+              :disabled="changingFollowup"
+              @click="handleMenuStatusChange(action)"
+            >
+              {{ followupActionLabel(item.followup.status, action) }}
+            </el-button>
             <el-button
               size="small"
-              type="danger"
-              plain
-              :loading="blacklisting"
+              role="menuitem"
+              class="more-menu-item"
+              @click="moreOpen = false; emit('open-note', item)"
             >
-              拉黑该公司
+              {{ item.note?.content ? '编辑备注' : '备注' }}
             </el-button>
-          </template>
-        </el-popconfirm>
+            <div class="more-menu-divider" role="separator" />
+            <el-popconfirm
+              confirm-button-text="确认拉黑"
+              cancel-button-text="取消"
+              title="加入公司黑名单后，该公司将在采集、精筛和看板中全部隐藏（可在设置中移出恢复），确认拉黑？"
+              @confirm="handleBlacklistConfirm"
+            >
+              <template #reference>
+                <el-button
+                  size="small"
+                  type="danger"
+                  plain
+                  role="menuitem"
+                  class="more-menu-item more-menu-danger"
+                  :loading="blacklisting"
+                >
+                  拉黑该公司
+                </el-button>
+              </template>
+            </el-popconfirm>
+          </div>
+        </div>
         <span v-if="item.followup.status_updated_at" class="tabular-nums">
           更新于 {{ formatDateTime(item.followup.status_updated_at) }}
         </span>
@@ -467,6 +531,44 @@ const jobMetaPrefix = computed(() =>
   margin-left: auto;
   font-size: 12px;
   color: #64748b;
+}
+
+.more-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.more-menu-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  min-width: 148px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgb(15 23 42 / 12%);
+}
+
+.more-menu-item {
+  width: 100%;
+  justify-content: flex-start;
+  margin-left: 0 !important;
+}
+
+.more-menu-divider {
+  height: 1px;
+  margin: 2px 4px;
+  background: #f1f5f9;
+}
+
+.more-menu-danger {
+  color: #dc2626;
 }
 
 .early-exit-actions {

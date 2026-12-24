@@ -57,10 +57,19 @@ onBeforeUnmount(() => {
   }
 })
 
+const onboardingDismissed = ref(false)
+const showProviderGuide = ref(false)
+
 const needsReadinessAlert = computed(() => {
   const s = summary.value
   if (!s) return false
   return !s.readiness.profile_ready || !s.readiness.api_key_configured
+})
+
+const showOnboardingCard = computed(() => {
+  const s = summary.value
+  if (!s || onboardingDismissed.value) return false
+  return !s.readiness.profile_ready || !s.readiness.api_key_configured || s.funnel.active_jobs === 0
 })
 
 const readinessNoticeText = computed(() => {
@@ -119,34 +128,63 @@ function progressStatus(level: 'normal' | 'warning' | 'danger'): '' | 'warning' 
   <section class="overview">
     <el-alert v-if="error" type="error" :closable="false" :title="error" />
 
-    <el-alert
-      v-if="needsReadinessAlert"
-      type="warning"
-      :closable="false"
-      class="readiness-alert"
+    <el-card
+      v-if="showOnboardingCard && summary"
+      shadow="never"
+      class="onboarding-card"
     >
-      <template #title>
-        <div class="readiness-row">
-          <span>{{ readinessNoticeText }}</span>
-          <span class="readiness-links">
-            <RouterLink
-              v-if="summary && !summary.readiness.profile_ready"
-              to="/candidates"
-              class="readiness-link"
-            >
-              完善候选人资料
-            </RouterLink>
-            <RouterLink
-              v-if="summary && !summary.readiness.api_key_configured"
-              to="/settings?tab=connect"
-              class="readiness-link"
-            >
-              配置 API Key
-            </RouterLink>
-          </span>
+      <template #header>
+        <div class="onboarding-head">
+          <div class="onboarding-title-group">
+            <b>快速上手 3 步指南</b>
+            <span v-if="needsReadinessAlert" class="onboarding-subtitle">{{ readinessNoticeText }}</span>
+          </div>
+          <el-button size="small" @click="onboardingDismissed = true">暂不提示</el-button>
         </div>
       </template>
-    </el-alert>
+      <div class="onboarding-steps">
+        <div class="onboarding-step">
+          <div class="onboarding-step-main">
+            <el-tag :type="summary.readiness.profile_ready ? 'success' : 'warning'" size="small">
+              {{ summary.readiness.profile_ready ? '已完成' : '待完成' }}
+            </el-tag>
+            <span>1. 导入简历并保存候选人资料与偏好</span>
+          </div>
+          <RouterLink to="/candidates" class="readiness-link">完善候选人资料</RouterLink>
+        </div>
+        <div class="onboarding-step">
+          <div class="onboarding-step-main">
+            <el-tag :type="summary.readiness.api_key_configured ? 'success' : 'warning'" size="small">
+              {{ summary.readiness.api_key_configured ? '已完成' : '待完成' }}
+            </el-tag>
+            <span>2. 配置模型 API Key（实测约 ¥0.01/次）</span>
+          </div>
+          <div class="onboarding-step-actions">
+            <el-button size="small" @click="showProviderGuide = !showProviderGuide">
+              {{ showProviderGuide ? '收起配置指引' : '查看国内主流模型 3 步配置指引' }}
+            </el-button>
+            <RouterLink to="/settings?tab=connect" class="readiness-link">配置 API Key</RouterLink>
+          </div>
+        </div>
+        <div v-if="showProviderGuide" class="provider-guide-panel">
+          <p class="provider-guide-intro">任选其一即可快速接入（所有密钥仅保存在你本机）：</p>
+          <ul class="provider-guide-list">
+            <li><b>DeepSeek（官方推荐）</b>：① 登录开放平台申请 API Key → ② 前往「设置 · 连接与模型」选 DeepSeek 预设粘贴 Key → ③ 保存并点击测试连通。</li>
+            <li><b>硅基流动（SiliconFlow）</b>：① 注册获取 API Key → ② 在预设中选择硅基流动或填写兼容地址与模型名 → ③ 保存并测试连通。</li>
+            <li><b>火山方舟（字节跳动）</b>：① 创建推理接入点并获取 API Key → ② 填入自定义兼容地址、接入点模型名与 Key → ③ 保存并测试连通。</li>
+          </ul>
+        </div>
+        <div class="onboarding-step">
+          <div class="onboarding-step-main">
+            <el-tag :type="summary.funnel.active_jobs > 0 ? 'success' : 'warning'" size="small">
+              {{ summary.funnel.active_jobs > 0 ? '已完成' : '待完成' }}
+            </el-tag>
+            <span>3. 前往采集首批目标岗位</span>
+          </div>
+          <RouterLink to="/jobs" class="readiness-link">前往岗位采集</RouterLink>
+        </div>
+      </div>
+    </el-card>
 
     <el-skeleton v-if="loading && !summary" :rows="6" animated />
 
@@ -252,7 +290,7 @@ function progressStatus(level: 'normal' | 'warning' | 'danger'): '' | 'warning' 
               <div class="card-head">
                 <b>求职漏斗转化一览</b>
                 <span class="head-meta tabular-nums">
-                  早退 {{ summary.funnel.early_exit_jobs }} · 已隐藏 {{ summary.funnel.status_counts.hidden }} · 被拒绝 {{ summary.funnel.status_counts.rejected }}
+                  预筛淘汰 {{ summary.funnel.early_exit_jobs }} · 已隐藏 {{ summary.funnel.status_counts.hidden }} · 被拒绝 {{ summary.funnel.status_counts.rejected }}
                 </span>
               </div>
             </template>
@@ -398,6 +436,84 @@ function progressStatus(level: 'normal' | 'warning' | 'danger'): '' | 'warning' 
 
 .readiness-link:hover {
   text-decoration: underline;
+}
+
+.onboarding-card {
+  border-radius: 12px;
+  border-color: #dbeafe;
+  background: #f8fbff;
+}
+
+.onboarding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.onboarding-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.onboarding-subtitle {
+  font-size: 13px;
+  color: #b45309;
+}
+
+.onboarding-steps {
+  display: grid;
+  gap: 10px;
+}
+
+.onboarding-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  background: #ffffff;
+  border: 1px solid #e6ebf2;
+  border-radius: 8px;
+}
+
+.onboarding-step-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: #1e293b;
+}
+
+.onboarding-step-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.provider-guide-panel {
+  padding: 10px 14px;
+  background: #ffffff;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #334155;
+  line-height: 1.65;
+}
+
+.provider-guide-intro {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.provider-guide-list {
+  margin: 0;
+  padding-left: 18px;
 }
 
 .kpi-grid {

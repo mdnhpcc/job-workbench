@@ -5,6 +5,7 @@ import type { BoardStatus, FollowupBoard } from '../../api/reviews'
 import type { SendingPolicyResponse } from '../../api/settings'
 import type { MaterialRequestKind } from '../../types/materials'
 import { BOARD_STATUS_LABELS } from './boardHelpers'
+import { clampTopN, MAX_TOP_N, MIN_TOP_N, type TopNActionKind } from './boardTopN'
 
 const boardStatusKeys = Object.keys(BOARD_STATUS_LABELS) as BoardStatus[]
 
@@ -21,6 +22,9 @@ defineProps<{
   sendModeMessage: string
   batching: boolean
   sendBusy: boolean
+  anyBatchRunning: boolean
+  topN: number
+  topNPreparing: TopNActionKind | null
   scanningReplies: boolean
   sendingPolicy: SendingPolicyResponse | null
   sendWindowStatusText: string
@@ -39,6 +43,9 @@ const emit = defineEmits<{
   batch: [requestKind: MaterialRequestKind]
   'confirm-batch': []
   'refresh-replies': []
+  'update:top-n': [value: number]
+  'topn-greeting': []
+  'topn-send': []
 }>()
 
 function onStatusChange(value: BoardStatus) {
@@ -54,6 +61,23 @@ function onSearchInput(value: string) {
 function onSortChange(value: string) {
   emit('update:sort', value)
   emit('change')
+}
+
+function onTopNInput(event: Event) {
+  const target = event.target as HTMLInputElement | null
+  const raw = target?.value?.trim() ?? ''
+  if (!raw) return
+  const num = Number(raw)
+  if (Number.isInteger(num) && num >= MIN_TOP_N && num <= MAX_TOP_N) {
+    emit('update:top-n', num)
+  }
+}
+
+function onTopNChange(event: Event) {
+  const target = event.target as HTMLInputElement | null
+  const normalized = clampTopN(target?.value)
+  if (target) target.value = String(normalized)
+  emit('update:top-n', normalized)
 }
 </script>
 
@@ -150,6 +174,41 @@ function onSortChange(value: string) {
         </div>
       </div>
     </div>
+    <div v-if="status === 'pending_contact'" class="topn-bar">
+      <label class="topn-input-group">
+        <span>按当前筛选与排序取前</span>
+        <input
+          class="topn-number-input tabular-nums"
+          type="number"
+          :min="MIN_TOP_N"
+          :max="MAX_TOP_N"
+          step="1"
+          aria-label="前 N 岗数量"
+          :value="topN"
+          :disabled="anyBatchRunning || topNPreparing !== null"
+          @input="onTopNInput"
+          @change="onTopNChange"
+        />
+        <span>岗</span>
+      </label>
+      <el-button
+        :disabled="materialMode === 'disabled' || anyBatchRunning || topNPreparing !== null"
+        :loading="topNPreparing === 'greeting'"
+        @click="emit('topn-greeting')"
+      >
+        批量定制前 {{ topN }} 岗招呼语
+      </el-button>
+      <el-button
+        type="primary"
+        plain
+        :disabled="sendMode === 'disabled' || anyBatchRunning || topNPreparing !== null"
+        :loading="topNPreparing === 'send'"
+        @click="emit('topn-send')"
+      >
+        批量发送前 {{ topN }} 岗招呼语
+      </el-button>
+      <span class="topn-bar-hint">两项动作独立执行，均先弹窗确认；批量发送仅发纯文字</span>
+    </div>
   </el-card>
 </template>
 
@@ -228,5 +287,46 @@ function onSortChange(value: string) {
 
 .policy-adjust-link:hover {
   text-decoration: underline;
+}
+
+.topn-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.topn-input-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #334155;
+}
+
+.topn-number-input {
+  width: 64px;
+  height: 32px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: #0f172a;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  text-align: center;
+}
+
+.topn-number-input:disabled {
+  background: #f1f5f9;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+.topn-bar-hint {
+  font-size: 12px;
+  color: #64748b;
 }
 </style>

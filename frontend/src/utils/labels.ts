@@ -59,7 +59,7 @@ export const REVIEW_ITEM_STATUS_LABELS: Record<string, string> = {
   pending: '等待中',
   running: '精筛中',
   success: '成功',
-  early_exit: '已早退',
+  early_exit: '预筛淘汰',
   failed: '失败',
 }
 
@@ -391,7 +391,7 @@ export function bonusStatusLabel(status: string): string {
 }
 
 export function earlyExitTypeLabel(exitType: string): string {
-  return EARLY_EXIT_TYPE_LABELS[exitType] ?? '已早退'
+  return EARLY_EXIT_TYPE_LABELS[exitType] ?? '预筛淘汰'
 }
 
 export function collectionStatusLabel(status: string): string {

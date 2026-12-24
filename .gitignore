@@ -37,3 +37,10 @@ outputs/resumes/*
 .idea/
 .DS_Store
 Thumbs.db
+
+# GemBridge local dual-host collaboration
+gateway.env
+.gembridge/
+.gembridge-task.md
+.gembridge-result.md
+.gembridge-state.json

@@ -13,6 +13,7 @@ import {
   bottomLineStatusLabel,
   collectionStatusLabel,
   collectionStopReasonLabel,
+  earlyExitTypeLabel,
   formatBenefitText,
   formatBottomLineRule,
   formatDateTime,
@@ -24,6 +25,7 @@ import {
   materialStatusLabel,
   prefilterReasonLabel,
   resolveMaterialApiError,
+  reviewItemStatusLabel,
   riskCooldownModuleLabel,
   riskCooldownReasonLabel,
   scoreLabel,
@@ -224,7 +226,7 @@ describe('Chinese UI label helpers and review/board rendering', () => {
       items: [
         { id: 11, batch_id: 'b1', job_id: 21, status: 'success', error_code: '', base_score: 68, primary_reason: '中分', finished_at: null, stable_job_id: 's2', title: '中分岗', company: 'B' },
         { id: 12, batch_id: 'b1', job_id: 22, status: 'success', error_code: '', base_score: 45, primary_reason: '低分', finished_at: null, stable_job_id: 's3', title: '低分岗', company: 'C' },
-        { id: 13, batch_id: 'b1', job_id: 23, status: 'early_exit', error_code: '', base_score: null, primary_reason: null, early_exit_reason: '非目标', finished_at: null, stable_job_id: 's4', title: '早退岗', company: 'D' },
+        { id: 13, batch_id: 'b1', job_id: 23, status: 'early_exit', error_code: '', base_score: null, primary_reason: null, early_exit_reason: '非目标', finished_at: null, stable_job_id: 's4', title: '预筛淘汰岗', company: 'D' },
       ],
       page: 1,
       page_size: 10,
@@ -426,9 +428,12 @@ describe('Chinese UI label helpers and review/board rendering', () => {
     earlyExitApp.provide(ID_INJECTION_KEY, { prefix: 302, current: 0 })
     const earlyExitHtml = await renderToString(earlyExitApp)
     expect(earlyExitHtml).toContain('early-exit-card')
-    expect(earlyExitHtml).toContain('早退判定结果')
+    expect(earlyExitHtml).toContain('预筛淘汰判定结果')
+    expect(earlyExitHtml).toContain('淘汰原因：')
     expect(earlyExitHtml).toContain('非目标岗位方向')
     expect(earlyExitHtml).toContain('岗位方向为纯电话销售')
+    expect(reviewItemStatusLabel('early_exit')).toBe('预筛淘汰')
+    expect(earlyExitTypeLabel('unknown')).toBe('预筛淘汰')
     expect(earlyExitHtml).not.toContain('score-banner')
     expect(earlyExitHtml).not.toContain('dim-grid')
   })

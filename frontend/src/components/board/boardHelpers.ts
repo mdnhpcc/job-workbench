@@ -26,7 +26,18 @@ export const BOARD_STATUS_LABELS: Record<BoardStatus, string> = {
   interviewable: '可面试',
   rejected: '被拒绝',
   hidden: '已隐藏',
-  early_exit: '已早退',
+  early_exit: '预筛淘汰',
+}
+
+export const BOARD_SORT_LABELS: Record<string, string> = {
+  score: '总分降序',
+  base_score: '匹配分降序',
+  recent: '最近精筛',
+  status_updated: '状态更新时间',
+}
+
+export function boardSortLabel(sort: string): string {
+  return BOARD_SORT_LABELS[sort] ?? sort
 }
 
 export const FOLLOWUP_ACTIONS_BY_STATUS: Record<FollowupStatus, FollowupAction[]> = {
