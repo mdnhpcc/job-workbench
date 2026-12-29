@@ -108,18 +108,18 @@ while (( $# > 0 )); do
       exit 0
       ;;
     *)
-      fail "VALIDATION_ERROR" "未知参数：$1（可使用 --help 查看支持的参数）"
+      fail "VALIDATION_ERROR" "未知参数：${1}（可使用 --help 查看支持的参数）"
       ;;
   esac
 done
 
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
-  fail "VALIDATION_ERROR" "无效端口号：$PORT（允许范围 1-65535）"
+  fail "VALIDATION_ERROR" "无效端口号：${PORT}（允许范围 1-65535）"
 fi
 PORT=$(( 10#$PORT ))
 
 if ! [[ "$MAX_PORT_ATTEMPTS" =~ ^[0-9]+$ ]] || (( 10#$MAX_PORT_ATTEMPTS < 1 || 10#$MAX_PORT_ATTEMPTS > 200 )); then
-  fail "VALIDATION_ERROR" "无效端口探测次数：$MAX_PORT_ATTEMPTS（允许范围 1-200）"
+  fail "VALIDATION_ERROR" "无效端口探测次数：${MAX_PORT_ATTEMPTS}（允许范围 1-200）"
 fi
 MAX_PORT_ATTEMPTS=$(( 10#$MAX_PORT_ATTEMPTS ))
 
@@ -127,7 +127,7 @@ case "$ADAPTER_MODE" in
   production|fixture|disabled)
     ;;
   *)
-    fail "VALIDATION_ERROR" "无效运行模式：$ADAPTER_MODE（仅允许 production、fixture 或 disabled）"
+    fail "VALIDATION_ERROR" "无效运行模式：${ADAPTER_MODE}（仅允许 production、fixture 或 disabled）"
     ;;
 esac
 
@@ -431,7 +431,7 @@ sync_env_with_uv() {
       if [[ -n "$cleanup_dir" && -d "$cleanup_dir" ]]; then
         rm -rf "$cleanup_dir"
       fi
-      fail "ENV_BOOTSTRAP_FAILED" "通过 uv 同步运行依赖失败（官方源与清华镜像源均失败，退出码 $rc）。请检查网络连接后重试，或在终端手动执行：uv ${sync_args[*]} --default-index $MIRROR_PYPI_INDEX"
+      fail "ENV_BOOTSTRAP_FAILED" "通过 uv 同步运行依赖失败（官方源与清华镜像源均失败，退出码 ${rc}）。请检查网络连接后重试，或在终端手动执行：uv ${sync_args[*]} --default-index $MIRROR_PYPI_INDEX"
     fi
   fi
 }
@@ -484,7 +484,7 @@ install_deps_into_venv() {
         rm -rf "$cleanup_dir"
         manual_cmd="python3 -m venv .venv && $manual_cmd"
       fi
-      fail "ENV_BOOTSTRAP_FAILED" "向 .venv 安装 Python 依赖失败（官方源与清华镜像源均失败，退出码 $rc）。请检查网络后重试，或手动执行：$manual_cmd"
+      fail "ENV_BOOTSTRAP_FAILED" "向 .venv 安装 Python 依赖失败（官方源与清华镜像源均失败，退出码 ${rc}）。请检查网络后重试，或手动执行：$manual_cmd"
     fi
   fi
 }
@@ -532,7 +532,7 @@ if [[ -n "$BUNDLED_VENV_PYTHON" ]]; then
 elif [[ -n "$LOCAL_VENV_PYTHON" ]]; then
   if probe_python_version "$LOCAL_VENV_PYTHON"; then
     if [[ "$PY_PROBE_SUPPORTED" != "true" ]]; then
-      fail "PYTHON_VERSION_UNSUPPORTED" "检测到项目 .venv 使用的 Python 版本为 $PY_PROBE_VERSION，本项目需要 Python 3.11–3.14。请删除 .venv 目录后重新启动。"
+      fail "PYTHON_VERSION_UNSUPPORTED" "检测到项目 .venv 使用的 Python 版本为 ${PY_PROBE_VERSION}，本项目需要 Python 3.11–3.14。请删除 .venv 目录后重新启动。"
     fi
     PYTHON_VERSION_TEXT="$PY_PROBE_VERSION"
   fi
@@ -556,7 +556,7 @@ else
       NEEDS_BOOTSTRAP="true"
     fi
   elif [[ "$SYS_PY_FOUND" == "true" && "$SYS_PY_SUPPORTED" != "true" ]]; then
-    fail "PYTHON_VERSION_UNSUPPORTED" "检测到本机 Python 版本为 $SYS_PY_VERSION，本项目需要 Python 3.11–3.14（或通过 Homebrew 安装 uv 自动管理 Python：brew install uv）。请升级 Python 或安装 uv 后重试。"
+    fail "PYTHON_VERSION_UNSUPPORTED" "检测到本机 Python 版本为 ${SYS_PY_VERSION}，本项目需要 Python 3.11–3.14（或通过 Homebrew 安装 uv 自动管理 Python：brew install uv）。请升级 Python 或安装 uv 后重试。"
   else
     fail "ENV_NOT_READY" "未检测到可用的 Python 3.11–3.14 或 uv 运行环境（已依次检查 work/environment/venv、.venv、uv 与系统 python3）。请通过 Homebrew 安装：brew install uv（推荐）或 brew install python@3.13 后重新双击 启动工作台.command。"
   fi
@@ -621,7 +621,7 @@ if [[ "$NEEDS_BOOTSTRAP" == "true" ]]; then
     "$PYTHON_COMMAND" -m venv "$LOCAL_VENV_DIR" || venv_rc=$?
     if (( venv_rc != 0 )); then
       rm -rf "$LOCAL_VENV_DIR"
-      fail "ENV_BOOTSTRAP_FAILED" "创建项目独立环境 .venv 失败（退出码 $venv_rc）。请确认当前 Python 安装包含 venv 与 pip 模块，或改用 uv 启动。"
+      fail "ENV_BOOTSTRAP_FAILED" "创建项目独立环境 .venv 失败（退出码 ${venv_rc}）。请确认当前 Python 安装包含 venv 与 pip 模块，或改用 uv 启动。"
     fi
     LOCAL_VENV_PYTHON="$(find_venv_python "$LOCAL_VENV_DIR" || true)"
     if [[ -z "$LOCAL_VENV_PYTHON" ]]; then

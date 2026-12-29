@@ -171,9 +171,10 @@ def test_launch_workbench_bom_portable_python_priority_and_env_isolation(tmp_pat
     # Better: use a small test script via real python? Wait: Launch checks Test-Path runtime\py\python.exe and runs it!
     # So copy the lightweight standalone binaries needed for `python -c "import sys..."`? No, a real exe needs python313.dll.
     # Let's check: copying python.exe + python313.dll + vcruntime140.dll + vcruntime140_1.dll is ~6MB, super fast (<50ms)!
-    base_py_dir = ROOT / "work" / "environment" / "python" / "cpython-3.13.15-windows-x86_64-none"
-    for fname in ("python.exe", "python3.dll", "python313.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
-        shutil.copy2(base_py_dir / fname, proj / "runtime" / "py" / fname)
+    base_py_dir = Path(sys.base_prefix)
+    shutil.copy2(base_py_dir / "python.exe", proj / "runtime" / "py" / "python.exe")
+    for dll in base_py_dir.glob("*.dll"):
+        shutil.copy2(dll, proj / "runtime" / "py" / dll.name)
     # Also create dummy bundled-venv and local-venv python.exe to verify portable-python wins priority
     (proj / "work" / "environment" / "venv" / "Scripts" / "python.exe").write_bytes(b"dummy-bundled")
     (proj / ".venv" / "Scripts" / "python.exe").write_bytes(b"dummy-local")

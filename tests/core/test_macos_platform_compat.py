@@ -282,6 +282,14 @@ def test_detect_chrome_and_edge_on_darwin(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(connectivity.shutil, "which", lambda _name: None)
     monkeypatch.setattr(renderer_mod.shutil, "which", lambda _name: None)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    real_is_file = Path.is_file
+
+    def fake_is_file(self: Path) -> bool:
+        if str(self).startswith("/Applications/"):
+            return False
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
 
     assert detect_chrome_executable() == user_chrome
     assert detect_edge_executable() == user_edge
