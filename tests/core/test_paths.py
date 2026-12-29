@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,10 @@ def test_guard_accepts_only_children_without_opening_sentinel(tmp_path):
     sentinel.write_text("synthetic-not-a-secret", encoding="utf-8")
     before = digest(sentinel)
     assert guarded_test_path(root, "output/result.json") == root / "output" / "result.json"
-    for request in ("..\\escape.txt", tmp_path / "absolute.txt", root):
+    escape_requests: list[str | Path] = ["../escape.txt", tmp_path / "absolute.txt", root]
+    if os.name == "nt":
+        escape_requests.append("..\\escape.txt")
+    for request in escape_requests:
         with pytest.raises(UnsafeRuntimePath, match="PATH_OUTSIDE_TEST_ROOT"):
             guarded_test_path(root, request)
     assert digest(sentinel) == before

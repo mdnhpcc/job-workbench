@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -120,25 +122,55 @@ def test_system_node_candidates_excludes_project_managed_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    managed = tmp_path / "work" / "environment" / "node" / "node.exe"
-    managed.parent.mkdir(parents=True)
-    managed.write_bytes(b"managed")
+    if os.name == "nt":
+        managed = tmp_path / "work" / "environment" / "node" / "node.exe"
+        managed.parent.mkdir(parents=True)
+        managed.write_bytes(b"managed")
 
-    external = tmp_path / "external" / "nodejs" / "node.exe"
-    external.parent.mkdir(parents=True)
-    external.write_bytes(b"external")
+        external = tmp_path / "external" / "nodejs" / "node.exe"
+        external.parent.mkdir(parents=True)
+        external.write_bytes(b"external")
 
-    monkeypatch.setattr(native_cdp.shutil, "which", lambda _name: str(managed))
-    monkeypatch.setenv("ProgramFiles", str(tmp_path / "external"))
-    monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "external"))
-    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
-    monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
-    monkeypatch.delenv("LOCALAPPDATA", raising=False)
-    monkeypatch.delenv("NVM_SYMLINK", raising=False)
+        monkeypatch.setattr(native_cdp.shutil, "which", lambda _name: str(managed))
+        monkeypatch.setenv("ProgramFiles", str(tmp_path / "external"))
+        monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "external"))
+        monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+        monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+        monkeypatch.delenv("LOCALAPPDATA", raising=False)
+        monkeypatch.delenv("NVM_SYMLINK", raising=False)
 
-    candidates = native_cdp._system_node_candidates(tmp_path)
-    assert managed.resolve() not in candidates
-    assert external.resolve() in candidates
+        candidates = native_cdp._system_node_candidates(tmp_path)
+        assert managed.resolve() not in candidates
+        assert external.resolve() in candidates
+    elif sys.platform == "darwin":
+        managed = tmp_path / "work" / "environment" / "node" / "node"
+        managed.parent.mkdir(parents=True)
+        managed.write_bytes(b"managed")
+
+        fake_home = tmp_path / "fakehome"
+        external = fake_home / ".volta" / "bin" / "node"
+        external.parent.mkdir(parents=True)
+        external.write_bytes(b"external")
+
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+        monkeypatch.setattr(native_cdp.shutil, "which", lambda _name: str(managed))
+
+        candidates = native_cdp._system_node_candidates(tmp_path)
+        assert managed.resolve() not in candidates
+        assert external.resolve() in candidates
+    else:
+        managed = tmp_path / "work" / "environment" / "node" / "node"
+        managed.parent.mkdir(parents=True)
+        managed.write_bytes(b"managed")
+
+        external = tmp_path / "external" / "bin" / "node"
+        external.parent.mkdir(parents=True)
+        external.write_bytes(b"external")
+
+        monkeypatch.setattr(native_cdp.shutil, "which", lambda _name: str(managed))
+        assert managed.resolve() not in native_cdp._system_node_candidates(tmp_path)
+        monkeypatch.setattr(native_cdp.shutil, "which", lambda _name: str(external))
+        assert external.resolve() in native_cdp._system_node_candidates(tmp_path)
 
 
 def test_verify_system_node_binary_version_and_websocket_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -422,8 +422,11 @@ def test_launch_workbench_sh_leading_zero_port_space_path_and_broken_venv_fallba
             return f"/{drive}{rest}"
         return s
 
+    empty_home = tmp_path / "empty_home"
+    empty_home.mkdir()
     env = os.environ.copy()
-    env["PATH"] = f"{_to_bash_path(fake_bin)}:/usr/bin:/bin"
+    env["HOME"] = _to_bash_path(empty_home)
+    env["PATH"] = f"{_to_bash_path(fake_bin)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
     res = subprocess.run(
         [
