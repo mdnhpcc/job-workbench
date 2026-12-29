@@ -1,70 +1,109 @@
-# 本地环境
+# 本地开发、构建与跨平台环境说明（`v1.0.0`）
 
-第一阶段环境全部位于项目内 `work/environment/`，锁定输入为根目录 `pyproject.toml`、`uv.lock`、`.python-version` 以及 `frontend/package.json`、`frontend/package-lock.json`。`config/environment-manifest.json` 记录锁文件、解释器、浏览器、Poppler 和字体的 SHA-256。运行器发现文件缺失或摘要漂移时直接失败，不自动安装或修复。
+本文档说明「求职工作台（Job Workbench `v1.0.0`）」的运行时要求、本地开发与离线测试命令、简历渲染链路、发行包构建方式以及本地安全边界。
 
-## 固定版本
+---
 
-| 组件 | 版本 |
-| --- | --- |
-| uv | 0.12.16 |
-| CPython | 3.13.15 |
-| SQLite | 3.53.1 |
-| Node.js / npm | 24.21.0 / 11.19.0 |
-| Playwright / Chromium | 1.63.0 / revision 1243（153.0.8010.12） |
-| Poppler | 26.09.0 |
-| Noto Sans CJK SC | 2.004 |
+## 1. 运行时与锁定输入
 
-CPython 的具体构建来自 `python-build-standalone` release `20260901`：`cpython-3.13.15+20260901-x86_64-pc-windows-msvc-install_only_stripped.tar.gz`，官方 release API 记录大小为 21,936,514 bytes、SHA-256 为 `63d263ab0162f34a241a56dc5b283c22d6e131f5516117e6a921350c69ba7d4f`。主环境和 `rebuild-001` 都已核对 `BUILD=20260901`，且 `python.exe`、`python3.dll`、`python313.dll` 的摘要逐项一致。
+| 组件 | 版本要求 / 锁定文件 | 说明 |
+| --- | --- | --- |
+| **Python** | `3.11 – 3.14`（`pyproject.toml` 声明 `>=3.11,<3.15`） | 锁定依赖见 `uv.lock`；Windows 受控环境位于项目内 `work/environment/` |
+| **uv** | 推荐（可选，无 `uv` 时启动器可回退系统 Python） | 依赖同步使用 `uv sync --frozen`，官方源受阻时启动器自动尝试清华镜像源 |
+| **Node.js / npm** | **Node.js 22+** | 前端依赖锁定见 `frontend/package-lock.json`；浏览器连接采用自研 Node 22+ 原生 WebSocket CDP 运行时 |
+| **SQLite** | 标准库 `sqlite3`（Schema **`v14`**） | 支持旧版数据库（如 `v12`）启动时自动、原子、无损升级 |
+| **浏览器渲染** | 系统自带 **Microsoft Edge** 或 **Google Chrome** | 简历导出使用 Chrome/Edge PrintToPDF；可选连接器模式需本机安装 Google Chrome |
+| **逐页预览** | `pypdfium2` | 直接在 Python 进程内将 PDF 渲染为高清逐页 PNG（Windows 轻量免装绿包不含 Poppler 二进制） |
+| **字体策略** | 系统本机字体（如 Microsoft YaHei / PingFang SC） | 仓库与发行包**不分发任何商业字体文件**；详细第三方组件声明见 [第三方声明](third-party-notices.md) |
 
-历史安装先由 uv 完成，精确资产元数据是在安装后才固定，uv 也未保留原始压缩包；因此不能把已装二进制一致性表述为“安装前已校验官方归档”。用户随后批准了这一个固定归档的只读下载与比对：本地文件为 21,936,514 bytes，实算 SHA-256 与固定值一致；3303 个成员经路径与链接检查后安全解包，归档中的 `python.exe`、`python3.dll`、`python313.dll` 与主环境、`rebuild-001` 逐字节一致。`install_only_stripped` 归档本身不含 `BUILD` 或 `PYTHON.json`，所以不能伪称直接比较了归档内的构建标记；两套已装环境的 `BUILD=20260901` 与固定 release 标签一致。本次只校验，没有安装或替换 Python。
+---
 
-## 安装与核验
+## 2. 受控环境核验（Windows 开发仓）
 
-安装脚本只接受项目内或显式传入的资产目录。npm 始终使用绝对 `frontend` 前缀、固定工作目录以及项目内空 user/global 配置；uv 禁用用户配置和自动 Python 下载。
+在开发仓库中，Python/Node 依赖与锁校验清单记录在 `config/environment-manifest.json`。运行器在启动前会核验锁文件与工具摘要；若发生缺失或漂移会立即失败退出，不会静默修改环境。
 
 ```powershell
-./scripts/bootstrap_environment.ps1 -AssetDirectory ./work/cache/uv/assets
+# 核验项目内受控环境与锁摘要
 ./scripts/verify_environment.ps1
 ```
 
-日常运行与验证使用：
+常见稳定错误码：`ENV_NOT_READY`、`LOCK_DRIFT`、`PATH_BOUNDARY`、`PORT_IN_USE`、`START_TIMEOUT`、`STOP_INCOMPLETE`。
+
+---
+
+## 3. 启动方式
+
+### 单端口桌面模式（正式模式 `production`）
+
+服务端默认监听 `127.0.0.1:8000`（被占用时自动顺延探测最多 20 个端口），同时托管 API 与构建后的前端静态产物 `frontend/dist/index.html`：
+
+- **Windows**：双击根目录 `启动工作台.bat`，或执行 `./scripts/launch_workbench.ps1`（Windows PowerShell 5.1 / PowerShell 7 均兼容）。
+- **macOS**：双击根目录 `启动工作台.command`，或执行 `bash scripts/launch_workbench.sh`（官方 PyPI 源受阻时自动切换清华镜像源）。
+
+### 双端口开发热更新模式（前后端分离调试）
 
 ```powershell
-# 单端口桌面模式启动（或直接双击根目录 启动工作台.bat）
-./scripts/launch_workbench.ps1
+# 启动后端（8000）与前端 Vite 开发服务器（5173）
+./scripts/start_project.ps1 -TaskRoot ./work/local-workbench -RuntimeRoot ./work/local-workbench/tests/runtime
 
-# 离线后端与前端测试（通过受控运行器）
+# 停止该实例并清理关联进程
+./scripts/stop_project.ps1 -TaskRoot ./work/local-workbench
+```
+
+> 使用 `fixture` 离线夹具模式调试时，可在启动前设置 `$env:JOB_WORKBENCH_ADAPTER_MODE='fixture'`（不会连接真实招聘网站或真实模型接口）。
+
+---
+
+## 4. 离线测试与前端校验
+
+在 Windows 受控开发环境中，统一通过项目运行器执行 Python 与 npm 命令（不要绕过运行器使用裸 `python`、`pytest` 或 `.venv`）：
+
+```powershell
+# 后端快速离线单元测试
 ./scripts/run_project_python.ps1 -TaskRoot ./work/harness-ag -RuntimeRoot ./work/harness-ag/runtime -m pytest -m "not slow" -q tests
+
+# 前端检查、单测与生产构建（生成 frontend/dist）
 ./scripts/run_project_node.ps1 -TaskRoot ./work/harness-ag -RuntimeRoot ./work/harness-ag/runtime -Tool npm run lint
 ./scripts/run_project_node.ps1 -TaskRoot ./work/harness-ag -RuntimeRoot ./work/harness-ag/runtime -Tool npm run typecheck
 ./scripts/run_project_node.ps1 -TaskRoot ./work/harness-ag -RuntimeRoot ./work/harness-ag/runtime -Tool npm run test
 ./scripts/run_project_node.ps1 -TaskRoot ./work/harness-ag -RuntimeRoot ./work/harness-ag/runtime -Tool npm run build
-
-# 前后端双端口开发启动与停止
-./scripts/start_project.ps1 -TaskRoot ./work/harness-ag -RuntimeRoot ./work/harness-ag/runtime/dev
-./scripts/stop_project.ps1 -TaskRoot ./work/harness-ag
 ```
 
-默认前台启动会处理真实 Windows `CTRL_C_EVENT`，随后通过既有停止入口清理本实例的后端和前端；其他控制事件不由该处理器吞掉。
+在 macOS / Linux 或通用开发环境下，可直接执行：
 
-Windows 受控 Python 不依赖 IANA `tzdata`，上海自然日由标准库固定 UTC+8 时区表示，并通过可注入时钟验证午夜切换。PDF 渲染使用锁定 Chromium，逐页 PNG 使用锁定 Poppler，正文与测算复用锁定 Noto Sans CJK SC；相关测试与静态检查不会安装依赖或访问外网。
+```bash
+uv sync --frozen
+uv run pytest -m "not slow" -q tests
+(cd frontend && npm ci && npm run lint && npm run typecheck && npm run test && npm run build)
+```
 
-环境核验会检查输入与工具摘要、Python/SQLite/Node/npm/Playwright 版本、uv 锁闭包和 npm 安装树。稳定错误类别为 `ENV_NOT_READY`、`LOCK_DRIFT`、`PATH_BOUNDARY`、`PORT_IN_USE`、`START_TIMEOUT` 和 `STOP_INCOMPLETE`。
+GitHub Actions 流水线（`.github/workflows/ci.yml`）覆盖 `windows-latest`、`macos-latest` 与 `ubuntu-latest` 三平台自动校验。
 
-下载资产及其实际 SHA-256 记录在环境清单中。当前资产来自 uv、Node.js、Playwright Chromium、oschwartz10612 Poppler Windows build 和 Noto CJK Fonts 的公开发布物；清单只声明已记录下载摘要，未声明验证了上游签名。
+---
 
-历史命令没有记录精确传输字节数。`work/job-workbench-stage1-foundation-20260919-resume3/evidence/r2/download-accounting.json` 使用两套完整 uv/npm 缓存占用、两次 Playwright 日志中的 311.6 MiB 浏览器链以及额外 512 MiB 未计量余量，得到先前保守上界 2,045,481,038 bytes。`evidence/r3/download-accounting.json` 再加入本次实际收到的 21,936,514-byte CPython 归档，累计保守上界为 2,067,417,552 bytes，仍低于 3 GiB 限额；这个数字是保守账，不是历史传输的精确计量。
+## 5. 三件套 Release 发行包构建
 
-本阶段只允许 loopback 服务和本地虚构 fixture。浏览器渲染会阻断外部请求与 Service Worker，不需要真实数据、账号或网络服务。第三阶段静态 BOSS DOM 使用 Playwright `route.fulfill` 提供受控响应；没有持久浏览器 profile、任意 CDP 或真实平台导航。
+打包脚本 `scripts/build_release_zip.ps1` 会先执行脱敏规则校验（规则见 `config/public_export_rules.json`），剔除内部开发文件、`work/`、`.git/`、`outputs/` 与缓存产物，并清理 `README.md` 末尾的 `release-strip` 区块。构建前需确保已生成 `frontend/dist`。
 
-前六阶段补齐任务二新增显式本地 Chrome 连接选项。CDP 地址只接受 `http://127.0.0.1:<端口>` 或 `http://localhost:<端口>`；连接器复用 Playwright，在现有浏览器上下文创建自己的新标签页，关闭时仅关闭该页并断开连接。浏览器验证使用本项目 `work/` 内临时 profile 和本地页面，受控 Chromium 测试启动参数含 `--no-sandbox`，不代表日常 Chrome 的启动方式；本轮没有访问真实 BOSS、读取 profile 文件或导出 Cookie。夹具模式仍为默认，真实平台兼容性未验证。
+```powershell
+# 1. Windows 轻量免装绿包（内置裁剪 Python 3.13 + Node.js 24，不含 Poppler 二进制）
+$env:JOB_WORKBENCH_OFFLINE_ONLY='1'
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_release_zip.ps1 -TargetPlatform windows -IncludeLightweightPortable -OutputPath outputs/releases/job-workbench-win64-portable.zip
 
-第二阶段的文字型 PDF 导入使用清单中固定的 `pdftotext.exe`，其 SHA-256 为 `eedb0417a5a70eae7901151cb1a8902d7890187c4bd0535ca54e2c3924584db5`。扫描 PDF 不做 OCR，会明确提示改用文字型文件或手工编辑。
+# 2. Windows 源码精简包（需本机 Python 3.11-3.14 / uv 与 Node.js 22+）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_release_zip.ps1 -TargetPlatform windows -OutputPath outputs/releases/job-workbench-win64-release.zip
 
-Python 和 Node 运行器接受显式 `TaskRoot` / `RuntimeRoot`，先验证路径位于项目与任务允许根且不存在重解析点，再创建临时文件。第二阶段验证数据只写入 `work/job-workbench-stage2-candidate-config-20260919/tests/`；正式数据库和 secrets 路径不会被验证命令静默使用。
+# 3. macOS 发行包（需本机 Python 3.11-3.14 / uv 与 Node.js 22+）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_release_zip.ps1 -TargetPlatform macos -OutputPath outputs/releases/job-workbench-macos-release.zip
+```
 
-第三阶段 SQLite schema 版本为 2：原三张资料版本表保持不变，只新增八张采集与准备表。测试中的 v1→v2 迁移先在第三阶段任务目录生成可读备份，再用短事务应用 DDL；注入失败会回滚原库。此离线测试不构成正式 `work/runtime-data` 升级授权。
+---
 
-第四阶段 SQLite schema 版本为 3：保留 schema 2 的十一张表与数据，只增加 `review_batches`、`review_items`、`scoring_policy_versions`。v2→v3 测试先在第四阶段任务目录创建可读 schema 2 备份，再以短事务迁移；注入失败保持原 v2 数据。fake reviewer 等待期间不持有 SQLite 写事务。本阶段没有网络模型传输、Key 读取或正式库迁移。
+## 6. 简历导出与本地安全边界
 
-第五阶段 SQLite schema 版本为 4：保留 schema 3 的十四张表与数据，只增加 `material_requests`、`resume_versions`、`greeting_versions`。v3→v4 先创建可读 schema 3 备份；注入失败保持原库。模型模拟与渲染等待期间不持写事务，成功版本只在短事务中追加发布。超出两页的 PDF 保留为诊断产物但不会登记为有效简历。
+- **简历 PDF/PNG 导出**：4 套离线 ATS 主题皮肤通过 HTML 模板与 CSS 渲染，调用本机 Edge/Chrome 的 PrintToPDF 生成 A4 PDF，并通过 `pypdfium2` 输出逐页预览 PNG；渲染过程中阻断外部请求，不依赖外网字体或商业字体文件。
+- **回环访问控制**：`backend/local_security.py` 强制服务仅监听 `127.0.0.1`，并对 `Host`、`Origin` 及会话令牌 `X-Session-Token` 进行校验。
+- **密钥权限隔离**：本地模型 API Key 仅保存在本机 `work/` 私有目录中；Windows 通过 `scripts/set_private_acl.ps1`（`icacls`）限制为仅当前用户访问，macOS/POSIX 通过目录 `0700` 与密钥文件 `0600` 权限隔离。
+- **沙盒数据隔离**：「林清远」一键体验沙盒使用独立数据库文件，退出时一键清空，不触碰真实岗位库、API Key 或浏览器登录态。
+- **时间与时区**：Windows 不强制依赖系统 IANA `tzdata`，业务自然日（上海时区）使用标准库固定 UTC+8 计算。
+- **专用 Chrome CDP（可选连接器模式）**：仅允许连接 `http://127.0.0.1:<端口>` 或 `http://localhost:<端口>`，使用独立隔离的浏览器 profile 目录，断开连接时不会误关用户正在使用的 Chrome 窗口；仅 BOSS直聘支持人工核验投递与只读回复监测，猎聘 / 前程无忧（51job）/ 智联招聘严格保持只读采集。
