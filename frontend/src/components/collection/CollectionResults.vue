@@ -11,8 +11,8 @@ const emit = defineEmits<{
 
 <template>
   <section>
-    <h2>合格入库结果</h2>
-    <el-empty v-if="!results.length" description="尚无合格岗位" />
+    <h2>本次自动采集结果</h2>
+    <el-empty v-if="!results.length" description="本次自动采集尚无新增岗位（手动粘贴的岗位请前往「模型筛选」或「岗位看板」查看）" />
     <el-table v-else :data="results">
       <el-table-column prop="id" label="岗位编号" width="95" />
       <el-table-column prop="title" label="岗位" />

@@ -1,204 +1,95 @@
+"""E2E-C1: 7-route dual-mode navigation, viewport, settings, and board empty-state suite."""
+
 from __future__ import annotations
 
-import os
-import queue
-import shutil
-import subprocess
-import threading
-import time
-import uuid
-from contextlib import contextmanager
-from pathlib import Path
-from typing import Iterator
+from collections.abc import Iterator
 
 import pytest
-from playwright.sync_api import ConsoleMessage, Page, Response, sync_playwright
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CHROMIUM_PATH = PROJECT_ROOT / "work/environment/browsers/chromium-1243/chrome-win64/chrome.exe"
-START_SCRIPT = PROJECT_ROOT / "scripts/start_project.ps1"
-STOP_SCRIPT = PROJECT_ROOT / "scripts/stop_project.ps1"
+from tests.e2e._harness import (
+    IsolatedServer,
+    assert_no_horizontal_overflow,
+    clear_company_blacklist,
+    open_e2e_page,
+    set_connector_mode,
+    start_isolated_server,
+)
 
 pytestmark = pytest.mark.slow
 
 
-def _pump_stream(stream, target_queue: queue.Queue[str], buffer: list[str]) -> None:
-    try:
-        for line in iter(stream.readline, ""):
-            cleaned = line.rstrip("\r\n")
-            buffer.append(cleaned)
-            target_queue.put(cleaned)
-    finally:
-        try:
-            stream.close()
-        except OSError:
-            pass
-
-
 @pytest.fixture(scope="module")
-def e2e_app_url() -> Iterator[str]:
-    assert CHROMIUM_PATH.is_file(), f"Missing Playwright Chromium binary: {CHROMIUM_PATH}"
-    task_rel = f"work/harness-ag/e2e-stage5b1-{uuid.uuid4().hex[:8]}"
-    runtime_rel = f"{task_rel}/tests/runtime"
-    task_dir = PROJECT_ROOT / task_rel
-    (PROJECT_ROOT / runtime_rel).mkdir(parents=True, exist_ok=True)
-
-    env = os.environ.copy()
-    env["JOB_WORKBENCH_ADAPTER_MODE"] = "fixture"
-
-    proc = subprocess.Popen(
-        [
-            "pwsh",
-            "-NoProfile",
-            "-File",
-            str(START_SCRIPT),
-            "-TaskRoot",
-            task_rel,
-            "-RuntimeRoot",
-            runtime_rel,
-        ],
-        cwd=str(PROJECT_ROOT),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-
-    out_queue: queue.Queue[str] = queue.Queue()
-    stdout_lines: list[str] = []
-    stderr_lines: list[str] = []
-    threads = [
-        threading.Thread(target=_pump_stream, args=(proc.stdout, out_queue, stdout_lines), daemon=True),
-        threading.Thread(target=_pump_stream, args=(proc.stderr, out_queue, stderr_lines), daemon=True),
-    ]
-    for t in threads:
-        t.start()
-
-    try:
-        deadline = time.monotonic() + 45.0
-        started = False
-        while time.monotonic() < deadline:
-            try:
-                line = out_queue.get(timeout=0.25)
-                if "project-start-ok" in line:
-                    started = True
-                    break
-            except queue.Empty:
-                pass
-            if proc.poll() is not None:
-                break
-
-        if not started:
-            time.sleep(0.3)
-            raise RuntimeError(
-                f"start_project.ps1 failed to reach project-start-ok within 45s (rc={proc.poll()}).\n"
-                f"STDOUT:\n{chr(10).join(stdout_lines)}\n"
-                f"STDERR:\n{chr(10).join(stderr_lines)}"
-            )
-
-        yield "http://127.0.0.1:5173"
-    finally:
-        subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(STOP_SCRIPT), "-TaskRoot", task_rel],
-            cwd=str(PROJECT_ROOT),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=20,
-            check=False,
-        )
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
-        for t in threads:
-            t.join(timeout=2)
-        shutil.rmtree(task_dir, ignore_errors=True)
+def server() -> Iterator[IsolatedServer]:
+    with start_isolated_server("c1-frontend") as srv:
+        yield srv
 
 
-@contextmanager
-def _open_e2e_page() -> Iterator[tuple[Page, list[str], list[str], list[str]]]:
-    assert CHROMIUM_PATH.is_file(), f"Missing Playwright Chromium binary: {CHROMIUM_PATH}"
-    console_errors: list[str] = []
-    page_errors: list[str] = []
-    http_5xx: list[str] = []
-
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=str(CHROMIUM_PATH), headless=True)
-        context = browser.new_context(viewport={"width": 1280, "height": 800})
-        page = context.new_page()
-
-        def on_console(msg: ConsoleMessage) -> None:
-            if msg.type == "error":
-                loc_url = (msg.location or {}).get("url", "")
-                if loc_url.endswith("/favicon.ico") and "404" in msg.text:
-                    return
-                console_errors.append(f"{msg.text} ({loc_url})" if loc_url else msg.text)
-
-        def on_page_error(exc: Exception) -> None:
-            page_errors.append(str(exc))
-
-        def on_response(resp: Response) -> None:
-            if resp.status >= 500 or (resp.status >= 400 and not resp.url.endswith("/favicon.ico")):
-                http_5xx.append(f"{resp.status} {resp.url}")
-
-        page.on("console", on_console)
-        page.on("pageerror", on_page_error)
-        page.on("response", on_response)
-
-        try:
-            yield page, console_errors, page_errors, http_5xx
-        finally:
-            context.close()
-            browser.close()
-
-
-def _assert_clean_diagnostics(
-    console_errors: list[str],
-    page_errors: list[str],
-    http_5xx: list[str],
-) -> None:
-    assert console_errors == [], f"Unexpected browser console errors: {console_errors}"
-    assert page_errors == [], f"Unexpected uncaught page errors: {page_errors}"
-    assert http_5xx == [], f"Unexpected >=500 HTTP responses: {http_5xx}"
-
-
-def test_frontend_e2e_navigation_and_viewport(e2e_app_url: str) -> None:
-    route_landmarks = [
+def _verify_seven_routes(server: IsolatedServer, *, connector_enabled: bool) -> None:
+    set_connector_mode(connector_enabled)
+    route_landmarks: list[tuple[str, str]] = [
         ("/overview", "求职漏斗转化一览"),
         ("/candidates", "统一审核并保存事实"),
-        ("/jobs", "搜索条件"),
-        ("/screening", "模型筛选"),
-        ("/board", "刷新 HR 回复"),
+        ("/jobs", "粘贴任意平台岗位 JD（通用入库）"),
+        ("/screening", "精筛记录（成功与失败均保留）"),
+        ("/board", "刷新 HR 回复" if connector_enabled else "粘贴岗位 JD"),
+        ("/diagnostics", "投递漏斗与分平台转化"),
         ("/settings?tab=connect", "大模型服务商与 API Key"),
     ]
-    with _open_e2e_page() as (page, console_errors, page_errors, http_5xx):
+
+    with open_e2e_page(width=1280, height=800) as session:
+        page = session.page
         for path, expected_text in route_landmarks:
-            page.goto(f"{e2e_app_url}{path}", wait_until="networkidle")
+            page.goto(f"{server.app_url}{path}", wait_until="networkidle")
             page.locator(".app-shell").wait_for(state="visible", timeout=15000)
             page.get_by_text(expected_text).first.wait_for(state="visible", timeout=15000)
 
+            if path == "/jobs":
+                if connector_enabled:
+                    page.locator('[role="tab"]').filter(has_text="BOSS").wait_for(state="visible", timeout=15000)
+                else:
+                    page.locator(".boss-collapsed-bar").wait_for(state="visible", timeout=15000)
+            elif path == "/screening":
+                page.get_by_role("button", name="粘贴岗位 JD").wait_for(state="visible", timeout=15000)
+            elif path == "/board":
+                page.locator(".board-skeleton").wait_for(state="detached", timeout=15000)
+                page.locator(".board-empty-card").wait_for(state="visible", timeout=15000)
+                if connector_enabled:
+                    page.get_by_role("button", name="刷新 HR 回复").wait_for(state="visible", timeout=10000)
+                else:
+                    assert page.get_by_role("button", name="刷新 HR 回复").count() == 0
+                    assert "刷新 HR 回复" not in page.locator(".board, .job-board, main").first.inner_text()
+            elif path == "/diagnostics":
+                page.get_by_text("高分被拒与超时未回诊断").wait_for(state="visible", timeout=15000)
+                page.get_by_text("高频 JD 硬缺口跨岗体检").wait_for(state="visible", timeout=15000)
+
+            if connector_enabled:
+                page.locator(".boss-activity-bar").wait_for(state="visible", timeout=10000)
+            else:
+                assert page.locator(".boss-activity-bar").count() == 0
+
             app_text = page.locator("#app").inner_text().strip()
             assert app_text, f"Empty #app content on {path}"
+            assert_no_horizontal_overflow(page, f"{'connector' if connector_enabled else 'pure'}:{path}")
 
-            has_overflow, scroll_w, inner_w = page.evaluate(
-                "() => [document.documentElement.scrollWidth > window.innerWidth, "
-                "document.documentElement.scrollWidth, window.innerWidth]"
-            )
-            assert not has_overflow, f"Horizontal overflow on {path}: scrollWidth={scroll_w} > innerWidth={inner_w}"
-
-        _assert_clean_diagnostics(console_errors, page_errors, http_5xx)
+        if not connector_enabled:
+            session.assert_no_forbidden_requests()
+        session.assert_clean()
 
 
-def test_frontend_e2e_settings_provider_and_blacklist(e2e_app_url: str) -> None:
-    with _open_e2e_page() as (page, console_errors, page_errors, http_5xx):
-        page.goto(f"{e2e_app_url}/settings?tab=connect", wait_until="networkidle")
+def test_frontend_e2e_navigation_and_viewport_pure_mode(server: IsolatedServer) -> None:
+    _verify_seven_routes(server, connector_enabled=False)
+
+
+def test_frontend_e2e_navigation_and_viewport_connector_mode(server: IsolatedServer) -> None:
+    _verify_seven_routes(server, connector_enabled=True)
+
+
+def test_frontend_e2e_settings_provider_and_blacklist(server: IsolatedServer) -> None:
+    set_connector_mode(False)
+    clear_company_blacklist()
+    with open_e2e_page(width=1280, height=800) as session:
+        page = session.page
+        page.goto(f"{server.app_url}/settings?tab=connect", wait_until="networkidle")
         provider_card = page.locator(".model-provider-card")
         provider_card.wait_for(state="visible", timeout=15000)
 
@@ -232,8 +123,8 @@ def test_frontend_e2e_settings_provider_and_blacklist(e2e_app_url: str) -> None:
         assert "DeepSeek（默认）" in provider_card.locator(".model-select").nth(0).inner_text()
         assert "deepseek-flash" in provider_card.locator(".model-select").nth(1).inner_text()
 
-        # Switch to 评分与看板 tab and test Company Blacklist flow
-        page.get_by_role("tab", name="评分与看板").click()
+        # Switch to 评分、看板与简历 tab and test Company Blacklist flow
+        page.get_by_role("tab", name="评分、看板与简历").click()
         blacklist_card = page.locator(".blacklist-card")
         blacklist_card.wait_for(state="visible", timeout=15000)
 
@@ -261,21 +152,21 @@ def test_frontend_e2e_settings_provider_and_blacklist(e2e_app_url: str) -> None:
         blacklist_card.get_by_text("当前暂无黑名单公司").wait_for(state="visible", timeout=10000)
         assert "已拉黑 0 家" in blacklist_card.inner_text()
 
-        _assert_clean_diagnostics(console_errors, page_errors, http_5xx)
+        session.assert_clean()
 
 
-def test_frontend_e2e_board_empty_and_interactions(e2e_app_url: str) -> None:
-    with _open_e2e_page() as (page, console_errors, page_errors, http_5xx):
-        page.goto(f"{e2e_app_url}/board", wait_until="networkidle")
+def test_frontend_e2e_board_empty_and_interactions(server: IsolatedServer) -> None:
+    set_connector_mode(False)
+    with open_e2e_page(width=1280, height=800) as session:
+        page = session.page
+        page.goto(f"{server.app_url}/board", wait_until="networkidle")
 
-        # Wait for skeleton to clear and empty state with actionable links to appear
         page.locator(".board-skeleton").wait_for(state="detached", timeout=15000)
         empty_card = page.locator(".board-empty-card")
         empty_card.wait_for(state="visible", timeout=15000)
         empty_card.get_by_role("button", name="前往模型筛选").wait_for(state="visible")
         empty_card.get_by_role("button", name="前往岗位采集").wait_for(state="visible")
 
-        # Type search keyword and verify 清空搜索条件 resets search
         search_input = page.get_by_placeholder("岗位编号／公司／标题")
         search_input.fill("Python")
         clear_btn = page.get_by_role("button", name="清空搜索条件")
@@ -283,19 +174,20 @@ def test_frontend_e2e_board_empty_and_interactions(e2e_app_url: str) -> None:
         clear_btn.click()
         assert search_input.input_value() == ""
 
-        # Open status dropdown and verify all 7 statuses with (0) counts exist
         page.locator(".status-select").click()
         expected_statuses = [
             "待沟通 (0)",
             "已联系，待回复 (0)",
             "沟通中 (0)",
             "可面试 (0)",
+            "已拿 Offer (0)",
             "被拒绝 (0)",
             "已隐藏 (0)",
-            "已早退 (0)",
+            "预筛淘汰 (0)",
         ]
         dropdown_options = page.locator(".el-select-dropdown__item:visible")
         for label in expected_statuses:
             dropdown_options.filter(has_text=label).first.wait_for(state="visible", timeout=10000)
 
-        _assert_clean_diagnostics(console_errors, page_errors, http_5xx)
+        session.assert_no_forbidden_requests()
+        session.assert_clean()

@@ -7,12 +7,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from playwright.async_api import Route, async_playwright
 
+from backend.materials.themes import DEFAULT_RESUME_THEME_ID, get_theme_spec, resolve_theme_id
 from backend.profiles.schemas import DEFAULT_SECTION_ORDER
 from backend.runtime_paths import guarded_child
 from backend.settings.connectivity import detect_chrome_executable
@@ -29,7 +31,7 @@ _PDF_RENDER_DPI = 144
 
 
 def detect_edge_executable() -> Path | None:
-    """Detect an installed Microsoft Edge executable from standard Windows paths or PATH."""
+    """Detect an installed Microsoft Edge executable from standard Windows/macOS paths or PATH."""
     seen: set[str] = set()
     candidates: list[Path] = []
 
@@ -45,7 +47,10 @@ def detect_edge_executable() -> Path | None:
         seen.add(key)
         candidates.append(Path(text))
 
-    if os.name == "nt":
+    if sys.platform == "darwin":
+        _add(Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"))
+        _add(Path.home() / "Applications" / "Microsoft Edge.app" / "Contents" / "MacOS" / "Microsoft Edge")
+    elif os.name == "nt":
         for env_key in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
             base = os.environ.get(env_key, "").strip()
             if base:
@@ -194,6 +199,145 @@ def _render_pdf_to_pngs(
             doc.close()
 
 
+_POSIX_VISUAL_MASTER_LOCAL_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "vm-yahei": ("Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Heiti SC", "Noto Sans CJK SC"),
+    "vm-yahei-bold": (
+        "Microsoft YaHei Bold",
+        "PingFang SC Semibold",
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "Heiti SC",
+        "Noto Sans CJK SC",
+    ),
+    "vm-arial": ("Arial", "Helvetica Neue", "Helvetica", "PingFang SC"),
+    "vm-black": ("Arial Black", "Helvetica Neue Bold", "PingFang SC Semibold", "Arial"),
+    "vm-bold-italic": ("Arial Bold Italic", "Helvetica Neue Bold Italic", "Helvetica Bold Oblique", "Arial"),
+    "vm-italic": ("Arial Italic", "Helvetica Neue Italic", "Helvetica Oblique", "Arial"),
+}
+
+
+def _build_posix_visual_master_fallback_css(
+    regular_uri: str | None = None,
+    bold_uri: str | None = None,
+) -> str:
+    """Build local-only @font-face and fallback font-family rules for visual-master-v2 on non-Windows."""
+    rules: list[str] = []
+    regular_src = f",url('{regular_uri}')" if regular_uri else ""
+    bold_src = f",url('{bold_uri}')" if bold_uri else ""
+    if regular_uri:
+        rules.append(f"@font-face{{font-family:'Noto Sans CJK SC';src:url('{regular_uri}');font-weight:400}}")
+    if bold_uri:
+        rules.append(f"@font-face{{font-family:'Noto Sans CJK SC';src:url('{bold_uri}');font-weight:700}}")
+    rules.append(
+        "@font-face{font-family:vm-yahei;src:local('PingFang SC'),local('Hiragino Sans GB'),"
+        f"local('Heiti SC'),local('Noto Sans CJK SC'){regular_src};font-weight:400;font-style:normal}}"
+    )
+    rules.append(
+        "@font-face{font-family:vm-yahei-bold;src:local('PingFang SC Semibold'),local('PingFang SC'),"
+        f"local('Hiragino Sans GB'),local('Heiti SC'),local('Noto Sans CJK SC'){bold_src};font-weight:700;font-style:normal}}"
+    )
+    rules.append(
+        "@font-face{font-family:vm-arial;src:local('Arial'),local('Helvetica Neue'),"
+        f"local('PingFang SC'){regular_src};font-weight:400;font-style:normal}}"
+    )
+    rules.append(
+        "@font-face{font-family:vm-black;src:local('Arial Black'),local('Helvetica Neue Bold'),"
+        f"local('PingFang SC Semibold'),local('Arial'){bold_src};font-weight:700;font-style:normal}}"
+    )
+    rules.append(
+        "@font-face{font-family:vm-bold-italic;src:local('Arial Bold Italic'),local('Helvetica Neue Bold Italic'),"
+        f"local('Arial'),local('Helvetica Neue'){bold_src};font-weight:700;font-style:italic}}"
+    )
+    rules.append(
+        "@font-face{font-family:vm-italic;src:local('Arial Italic'),local('Helvetica Neue Italic'),"
+        f"local('Arial'),local('Helvetica Neue'){regular_src};font-weight:400;font-style:italic}}"
+    )
+    cjk_stack = "'PingFang SC','Hiragino Sans GB','Heiti SC','Noto Sans CJK SC',sans-serif"
+    latin_stack = "'Helvetica Neue','Arial','PingFang SC','Hiragino Sans GB','Heiti SC','Noto Sans CJK SC',sans-serif"
+    rules.append(f"html,body{{font-family:vm-arial,vm-yahei,{latin_stack}}}")
+    rules.append(f"h1,h2,h4,.experience-role,.education{{font-family:vm-yahei-bold,{cjk_stack}}}")
+    rules.append(f"h3,.date{{font-family:vm-black,vm-yahei-bold,{latin_stack}}}")
+    rules.append(f"li{{font-family:vm-yahei,{cjk_stack}}}")
+    rules.append(f".tech-stack{{font-family:vm-italic,vm-yahei,{latin_stack}}}")
+    return "\n".join(rules)
+
+
+async def _load_visual_master_fonts(
+    page: Any,
+    *,
+    regular_uri: str | None = None,
+    bold_uri: str | None = None,
+    platform_name: str | None = None,
+) -> None:
+    """Load visual-master-v2 faces strictly on Windows, or with local-only graceful fallback on non-Windows."""
+    from backend.materials.presentation import FACES
+
+    current_platform = sys.platform if platform_name is None else platform_name
+    faces = [
+        {"alias": alias, "local": local, "weight": weight, "style": style}
+        for alias, local, weight, style in FACES.values()
+    ]
+    if current_platform == "win32":
+        try:
+            await page.evaluate(
+                """async faces => {
+  for (const f of faces) {
+    const font = new FontFace(f.alias, 'local("' + f.local + '")', { weight: f.weight, style: f.style });
+    await font.load();
+    document.fonts.add(font);
+  }
+}""",
+                faces,
+            )
+        except Exception as exc:
+            raise MaterialRenderError("VISUAL_MASTER_FONT_UNAVAILABLE") from exc
+        return
+
+    fallback_faces = []
+    for f in faces:
+        candidates = list(_POSIX_VISUAL_MASTER_LOCAL_FALLBACKS.get(f["alias"], (f["local"],)))
+        if f["local"] not in candidates:
+            candidates.insert(0, f["local"])
+        fallback_uri = bold_uri if f["weight"] == "700" else regular_uri
+        fallback_faces.append(
+            {
+                **f,
+                "candidates": candidates,
+                "fallback_uri": fallback_uri,
+            }
+        )
+    fallback_css = _build_posix_visual_master_fallback_css(regular_uri=regular_uri, bold_uri=bold_uri)
+    await page.add_style_tag(content=fallback_css)
+    await page.evaluate(
+        """async faces => {
+  for (const f of faces) {
+    let loaded = false;
+    for (const candidate of f.candidates) {
+      try {
+        const font = new FontFace(f.alias, 'local("' + candidate + '")', { weight: f.weight, style: f.style });
+        await font.load();
+        document.fonts.add(font);
+        loaded = true;
+        break;
+      } catch (_err) {
+        // Try next local fallback candidate
+      }
+    }
+    if (!loaded && f.fallback_uri) {
+      try {
+        const font = new FontFace(f.alias, 'url("' + f.fallback_uri + '")', { weight: f.weight, style: f.style });
+        await font.load();
+        document.fonts.add(font);
+      } catch (_err) {
+        // Fall back to CSS system font stack without failing render
+      }
+    }
+  }
+}""",
+        fallback_faces,
+    )
+
+
 async def _render_html_on_context(
     context: Any,
     html_path: Path,
@@ -202,6 +346,8 @@ async def _render_html_on_context(
     bold: Path,
 ) -> None:
     allowed = {html_path.resolve(strict=True).as_uri()}
+    regular_uri: str | None = None
+    bold_uri: str | None = None
     if regular.is_file() and bold.is_file():
         regular_uri = regular.resolve(strict=True).as_uri()
         bold_uri = bold.resolve(strict=True).as_uri()
@@ -229,25 +375,14 @@ async def _render_html_on_context(
         if blocked:
             raise MaterialRenderError("TEMPLATE_RESOURCE_BLOCKED")
         if await page.locator('meta[name="pdf-visual-template"][content="visual-master-v2"]').count():
-            from backend.materials.presentation import FACES
-
-            faces = [
-                {"alias": alias, "local": local, "weight": weight, "style": style}
-                for alias, local, weight, style in FACES.values()
-            ]
-            try:
-                await page.evaluate(
-                    """async faces => {
-  for (const f of faces) {
-    const font = new FontFace(f.alias, 'local("' + f.local + '")', { weight: f.weight, style: f.style });
-    await font.load();
-    document.fonts.add(font);
-  }
-}""",
-                    faces,
+            await _load_visual_master_fonts(page, regular_uri=regular_uri, bold_uri=bold_uri)
+        elif await page.locator('meta[name="pdf-visual-template"][content="css-theme-v1"]').count():
+            if regular_uri and bold_uri:
+                theme_font_css = (
+                    f"@font-face{{font-family:'Noto Sans CJK SC';src:url('{regular_uri}');font-weight:400}}\n"
+                    f"@font-face{{font-family:'Noto Sans CJK SC';src:url('{bold_uri}');font-weight:700}}"
                 )
-            except Exception as exc:
-                raise MaterialRenderError("VISUAL_MASTER_FONT_UNAVAILABLE") from exc
+                await page.add_style_tag(content=theme_font_css)
         else:
             await page.add_style_tag(content=font_css)
         await page.evaluate("document.fonts.ready")
@@ -297,7 +432,11 @@ def _section(title: str, body: str) -> str:
     return f"<section><h2>{html.escape(title, quote=True)}</h2>{body}</section>" if body else ""
 
 
-def build_resume_markup(content: dict[str, Any]) -> str:
+def build_resume_markup(content: dict[str, Any], *, theme_id: str = DEFAULT_RESUME_THEME_ID) -> str:
+    if resolve_theme_id(theme_id) != DEFAULT_RESUME_THEME_ID:
+        from backend.materials.presentation import markup
+
+        return markup(content, strip_inline_color=True)
     if content.get("visual_template") == "visual-master-v2":
         from backend.materials.presentation import markup
 
@@ -419,6 +558,16 @@ def build_resume_markup(content: dict[str, Any]) -> str:
     )
 
 
+def theme_layout_css_vars(layout: dict[str, Any], theme_id: str) -> str:
+    spec = get_theme_spec(theme_id)
+    font_px = float(layout.get("font_size_px", 12.0))
+    leading = float(layout.get("line_height", 1.42))
+    margin_mm = int(layout.get("page_margin_mm", 11))
+    size_pt = font_px * 0.75
+    space_scale = max(0.68, min(1.25, (leading / 1.42) * float(spec["space_scale_factor"])))
+    return f":root{{--body-size:{size_pt:.2f}pt;--body-leading:{leading:.2f};--page-margin:{margin_mm}mm;--space-scale:{space_scale:.3f}}}"
+
+
 def layout_css_vars(layout: dict[str, Any]) -> str:
     font_px = float(layout.get("font_size_px", 12.0))
     leading = float(layout.get("line_height", 1.42))
@@ -505,6 +654,17 @@ class ResumeRenderer:
         self.bold = bold_font
 
     def _compile_html(self, content: dict[str, Any], layout: dict[str, Any]) -> tuple[str, bool]:
+        theme_id = resolve_theme_id(layout.get("theme_id"))
+        if theme_id != DEFAULT_RESUME_THEME_ID:
+            spec = get_theme_spec(theme_id)
+            template_path = self.template.with_name(spec["template_filename"])
+            template = template_path.read_text(encoding="utf-8")
+            if template.count("{{RESUME_BODY}}") != 1 or template.count("{{LAYOUT_CSS}}") != 1:
+                raise MaterialRenderError("TEMPLATE_PLACEHOLDER_INVALID")
+            if re.search(r"(?:\b(?:src|href)\s*=|@import\b|\burl\s*\(|<\s*(?:script|iframe|object|embed)\b)", template, re.I):
+                raise MaterialRenderError("TEMPLATE_RESOURCE_BLOCKED")
+            css = theme_layout_css_vars(layout, theme_id)
+            return template.replace("{{LAYOUT_CSS}}", css).replace("{{RESUME_BODY}}", build_resume_markup(content, theme_id=theme_id)), False
         template_path = (
             self.template.with_name("resume_visual_master_v2.html")
             if content.get("visual_template") == "visual-master-v2"

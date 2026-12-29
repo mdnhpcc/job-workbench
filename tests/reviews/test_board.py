@@ -35,6 +35,7 @@ def _advance_followup(followup, job_id, target):
         "awaiting_reply": ["awaiting_reply"],
         "communicating": ["awaiting_reply", "communicating"],
         "interviewable": ["awaiting_reply", "communicating", "interviewable"],
+        "offer": ["awaiting_reply", "communicating", "interviewable", "offer"],
         "rejected": ["awaiting_reply", "rejected"],
         "hidden": ["hidden"],
     }
@@ -45,8 +46,8 @@ def _advance_followup(followup, job_id, target):
 
 
 def test_six_statuses_filter_before_pagination_and_keep_history(tmp_path):
-    path, reviews, followup = screened(tmp_path, 6)
-    names = ["pending_contact", "hidden", "awaiting_reply", "communicating", "rejected", "interviewable"]
+    path, reviews, followup = screened(tmp_path, 7)
+    names = ["pending_contact", "hidden", "awaiting_reply", "communicating", "rejected", "interviewable", "offer"]
     for job_id, status in enumerate(names[1:], start=2):
         _advance_followup(followup, job_id, status)
     for status in names:

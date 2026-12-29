@@ -1,4 +1,7 @@
 import {afterEach,describe,expect,it,vi} from 'vitest'
+import {createSSRApp} from 'vue'
+import {renderToString} from 'vue/server-renderer'
+import {ID_INJECTION_KEY} from 'element-plus'
 import {approveSending,cancelSending,continueSendingBatch,runSendingBatch,sendingBatchSummary,setFollowup} from '../api/sending'
 import ApprovalPanel from '../components/sending/ApprovalPanel.vue'
 import approvalSource from '../components/sending/ApprovalPanel.vue?raw'
@@ -54,5 +57,31 @@ describe('stage 6A fixture-only send contract',()=>{
     expect(approvalSource).toContain('内容需人工修改后使用；系统不会发送。')
     expect(approvalSource).toContain("if (ready.value?.greeting.review_status !== 'ready') return null")
     expect(approvalSource).toContain(':disabled="!item || runtimeMode === \'disabled\'"')
+  })
+  it('supports optional canSendViaConnector prop defaulting to enabled and showing a Chinese alert when false',async()=>{
+    expect(approvalSource).toContain('canSendViaConnector?: boolean')
+    expect(approvalSource).toContain('props.canSendViaConnector !== false')
+    expect(approvalSource).toContain('v-if="!connectorSendSupported"')
+
+    const unsupportedApp=createSSRApp(ApprovalPanel,{
+      embedded:true,
+      jobId:7,
+      company:'猎聘测试公司',
+      title:'Python 工程师',
+      canSendViaConnector:false,
+    })
+    unsupportedApp.provide(ID_INJECTION_KEY,{prefix:900,current:0})
+    const unsupportedHtml=await renderToString(unsupportedApp)
+    expect(unsupportedHtml).toContain('当前岗位暂不支持通过连接器发送')
+
+    const defaultApp=createSSRApp(ApprovalPanel,{
+      embedded:true,
+      jobId:8,
+      company:'旧夹具公司',
+      title:'后端工程师',
+    })
+    defaultApp.provide(ID_INJECTION_KEY,{prefix:901,current:0})
+    const defaultHtml=await renderToString(defaultApp)
+    expect(defaultHtml).not.toContain('当前岗位暂不支持通过连接器发送')
   })
 })

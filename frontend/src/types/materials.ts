@@ -12,10 +12,13 @@ export type ResumeContent = Record<string, unknown> & {
   section_order?: ResumeSectionKey[]
 }
 
+export type ResumeThemeId = 'classic-blue' | 'ink-compact' | 'modern-slate' | 'executive-pine'
+
 export type MaterialLayout = {
   font_size_px: number
   line_height: number
   page_margin_mm: number
+  theme_id?: ResumeThemeId
 }
 
 export type PrunedItemInfo = {
@@ -121,6 +124,8 @@ export type InterviewResumeOption = {
   resume_version_id: string
   created_at: string
   has_image_send_record: boolean
+  has_manual_apply_record?: boolean
+  is_submitted?: boolean
   send_note: string
 }
 export type InterviewOptions = {
@@ -132,6 +137,43 @@ export type InterviewOptions = {
   job_availability?: 'active' | 'paused' | 'closed' | string
   has_job_note?: boolean
   job_note_preview?: string
+  jd_hard_gaps?: string[]
+  has_jd_hard_gaps?: boolean
+  past_exposed_gaps?: string[]
+  has_past_exposed_gaps?: boolean
+  interview_record_count?: number
+}
+
+export type InterviewRecord = {
+  id: number
+  job_id: number
+  round_name: string
+  interview_at: string | null
+  resume_version_id: string | null
+  notes_text: string
+  external_debrief_text: string
+  exposed_gaps: string[]
+  created_at: string
+  updated_at: string
+}
+
+export type InterviewRecordListResponse = {
+  job_id: number
+  items: InterviewRecord[]
+  aggregated_exposed_gaps: string[]
+}
+
+export type InterviewRecordPayload = {
+  round_name: string
+  interview_at?: string | null
+  resume_version_id?: string | null
+  notes_text?: string
+  external_debrief_text?: string
+  exposed_gaps?: string[]
+}
+
+export type ExtractExposedGapsResponse = {
+  exposed_gaps: string[]
 }
 export type InterviewResult = {
   job_id: number
@@ -139,6 +181,8 @@ export type InterviewResult = {
   resume_version_id: string
   shared_jd_preparation_id: number
   has_image_send_record: boolean
+  has_manual_apply_record?: boolean
+  is_submitted?: boolean
   send_note: string
   interview_round?: InterviewRound
   resume_source?: 'tailored_resume' | 'facts_master'

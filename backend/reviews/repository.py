@@ -7,9 +7,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from backend.collection.filters import salary_matches_range
+from backend.collection.filters import normalize_city, salary_matches_range
 from backend.collection.repository import canonical_json, now_text, sha256_text
 from backend.db import connect, transaction
+from backend.platforms import (
+    compute_job_capabilities,
+    is_offline_fixture_job,
+    is_placeholder_company,
+    is_placeholder_title,
+)
 from backend.preparation.repository import load_valid_preparation
 from backend.profiles.schemas import CandidateFacts, JobPreferences, payload_hash
 from backend.reviews.input_builder import build_review_input
@@ -60,6 +66,12 @@ def _review_from_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             "early_exit_reason": str(row["early_exit_reason"] or ""),
             "base_score": None,
         }
+    raw_hard_gaps = (
+        row["jd_hard_gaps_json"]
+        if (isinstance(row, sqlite3.Row) and "jd_hard_gaps_json" in row.keys())
+        or (isinstance(row, dict) and "jd_hard_gaps_json" in row)
+        else None
+    )
     return {
         "schema_version": OUTPUT_SCHEMA_VERSION,
         "decision_type": "full",
@@ -72,6 +84,7 @@ def _review_from_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         },
         "base_score": int(row["base_score"]),
         "primary_reason": str(row["primary_reason"]),
+        "jd_hard_gaps": json.loads(str(raw_hard_gaps)) if raw_hard_gaps else [],
         "bottom_line_checks": json.loads(str(row["bottom_line_checks_json"] or "[]")),
         "bonus_checks": json.loads(str(row["bonus_checks_json"] or "[]")),
         "benefits": json.loads(str(row["benefits_json"])),
@@ -149,7 +162,7 @@ class ReviewRepository:
         return pref.salary_min_k, pref.salary_max_k
 
     def candidate_jobs(self, *, search: str = "", limit: int = 50, unscreened_only: bool = True, filter_by_salary: bool = False) -> list[dict[str, Any]]:
-        query = """SELECT j.id,j.stable_job_id,j.title,j.company,j.availability,j.updated_at,
+        query = """SELECT j.id,j.stable_job_id,j.title,j.company,j.city AS job_city,j.salary AS job_salary,j.availability,j.updated_at,
             d.id AS detail_version_id,p.id AS preparation_id,p.payload_json,
             EXISTS(SELECT 1 FROM review_items r WHERE r.job_id=j.id AND r.status IN ('success','early_exit')) AS screened
             FROM jobs j JOIN job_detail_versions d ON d.id=j.current_detail_version_id
@@ -182,13 +195,13 @@ class ReviewRepository:
             if blacklisted and matching_blacklisted_company(str(row["company"] or ""), blacklisted):
                 continue
             payload = json.loads(row["payload_json"])
-            salary = str(payload.get("salary") or "")
+            salary = str(payload.get("salary") or row["job_salary"] or "")
             if apply_salary_filter and not salary_matches_range(salary, min_k=min_k, max_k=max_k):
                 continue
             results.append(
                 {
                     "job_id": int(row["id"]), "job_ref": row["stable_job_id"], "title": row["title"],
-                    "company": row["company"], "city": str(payload.get("city") or ""), "salary": salary,
+                    "company": row["company"], "city": str(payload.get("city") or row["job_city"] or ""), "salary": salary,
                     "updated_at": row["updated_at"], "screened": bool(row["screened"]),
                 }
             )
@@ -238,7 +251,7 @@ class ReviewRepository:
                 raise NoExecutableReviewItems("NO_EXECUTABLE_REVIEW_ITEMS")
             placeholders = ",".join("?" for _ in chosen_ids)
             rows = read.execute(
-                f"""SELECT j.*,d.id AS detail_version_id,d.source_sha256,d.source_summary_json,
+                f"""SELECT j.*,d.id AS detail_version_id,d.source_sha256,d.source_summary_json,d.qualified_text,
                 p.id AS preparation_id,p.metadata_sha256 FROM jobs j
                 JOIN job_detail_versions d ON d.id=j.current_detail_version_id
                 JOIN shared_jd_preparations p ON p.id=j.current_preparation_id AND p.detail_version_id=d.id
@@ -252,8 +265,17 @@ class ReviewRepository:
             selection: list[dict[str, Any]] = []
             for job_id in chosen_ids:
                 row = by_id[job_id]
-                if mode == "fake" and (not str(row["stable_job_id"]).startswith("fixture-") or "虚构" not in str(row["company"])):
-                    raise ValueError("FAKE_REVIEW_FIXTURE_REQUIRED")
+                if mode == "fake":
+                    sid = str(row["stable_job_id"])
+                    comp = str(row["company"])
+                    jd_raw = str(row["qualified_text"] or "")
+                    if not is_offline_fixture_job(
+                        job_ref=sid,
+                        company=comp,
+                        jd_text=jd_raw,
+                        ingest_mode=str(row["ingest_mode"] or ""),
+                    ):
+                        raise ValueError("FAKE_REVIEW_FIXTURE_REQUIRED")
                 metadata_raw = canonical_json(json.loads(row["source_summary_json"]))
                 preparation = load_valid_preparation(
                     self.path,
@@ -393,7 +415,10 @@ class ReviewRepository:
             ).rowcount
             if changed != 1:
                 raise ValueError("REVIEW_ITEM_NOT_RUNNABLE")
-            row = connection.execute("SELECT * FROM review_items WHERE id=?", (item_id,)).fetchone()
+            row = connection.execute(
+                "SELECT r.*, j.ingest_mode FROM review_items r JOIN jobs j ON j.id=r.job_id WHERE r.id=?",
+                (item_id,),
+            ).fetchone()
         return dict(row)
 
     def validate_frozen_input(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -426,6 +451,7 @@ class ReviewRepository:
 
     def complete_success(self, item_id: int, result: dict[str, Any], *, invocation_count: int, correction_count: int, output_sha256: str) -> None:
         scores = result["scores"]
+        now = now_text()
         with transaction(self.path) as connection:
             policy = self.current_policy(connection)
             changed = connection.execute(
@@ -433,17 +459,55 @@ class ReviewRepository:
                 core_responsibility_match=?,transferable_capability=?,hard_requirements_match=?,tools_industry_match=?,
                 practical_conditions_match=NULL,role_summary=?,early_exit_type=NULL,early_exit_reason=NULL,
                 base_score=?,primary_reason=?,bottom_line_checks_json=?,bonus_checks_json=?,benefits_json=?,
-                output_sha256=?,completion_policy_id=?,finished_at=? WHERE id=? AND status='running'""",
+                jd_hard_gaps_json=?,output_sha256=?,completion_policy_id=?,finished_at=? WHERE id=? AND status='running'""",
                 (
                     invocation_count, correction_count, scores["core_responsibility_match"], scores["transferable_capability"],
                     scores["hard_requirements_match"], scores["tools_industry_match"],
                     result["role_summary"], result["base_score"], result["primary_reason"],
                     canonical_json(result["bottom_line_checks"]), canonical_json(result.get("bonus_checks", [])),
-                    canonical_json(result["benefits"]), output_sha256, policy["id"], now_text(), item_id,
+                    canonical_json(result["benefits"]), canonical_json(result.get("jd_hard_gaps") or []),
+                    output_sha256, policy["id"], now, item_id,
                 ),
             ).rowcount
             if changed != 1:
                 raise ReviewIntegrityError("REVIEW_ITEM_COMPLETION_RACE")
+            job_row = connection.execute(
+                """SELECT j.id, j.ingest_mode, j.title, j.company, j.city, j.salary
+                FROM jobs j JOIN review_items r ON r.job_id = j.id
+                WHERE r.id = ?""",
+                (item_id,),
+            ).fetchone()
+            if job_row is not None and str(job_row["ingest_mode"]) == "manual":
+                extracted_company = str(result.get("extracted_company") or "").strip()
+                extracted_title = str(result.get("extracted_title") or "").strip()
+                extracted_city = normalize_city(str(result.get("extracted_city") or ""))
+                extracted_salary = str(result.get("extracted_salary") or "").strip()
+
+                new_company = (
+                    extracted_company
+                    if (is_placeholder_company(job_row["company"]) and extracted_company and not is_placeholder_company(extracted_company))
+                    else str(job_row["company"])
+                )
+                new_title = (
+                    extracted_title
+                    if (is_placeholder_title(job_row["title"]) and extracted_title and not is_placeholder_title(extracted_title))
+                    else str(job_row["title"])
+                )
+                current_city = str(job_row["city"] or "").strip()
+                current_salary = str(job_row["salary"] or "").strip()
+                new_city = extracted_city if (not current_city and extracted_city) else (job_row["city"] or None)
+                new_salary = extracted_salary if (not current_salary and extracted_salary) else (job_row["salary"] or None)
+
+                if (
+                    new_company != str(job_row["company"])
+                    or new_title != str(job_row["title"])
+                    or new_city != (job_row["city"] or None)
+                    or new_salary != (job_row["salary"] or None)
+                ):
+                    connection.execute(
+                        "UPDATE jobs SET title=?, company=?, city=?, salary=?, updated_at=? WHERE id=?",
+                        (new_title, new_company, new_city, new_salary, now, int(job_row["id"])),
+                    )
 
     def complete_early_exit(self, item_id: int, result: dict[str, Any], *, invocation_count: int, correction_count: int, output_sha256: str) -> None:
         with transaction(self.path) as connection:
@@ -453,7 +517,7 @@ class ReviewRepository:
                 core_responsibility_match=NULL,transferable_capability=NULL,hard_requirements_match=NULL,
                 tools_industry_match=NULL,practical_conditions_match=NULL,role_summary=NULL,
                 early_exit_type=?,early_exit_reason=?,base_score=NULL,primary_reason=NULL,
-                bottom_line_checks_json=NULL,bonus_checks_json=NULL,benefits_json=NULL,
+                bottom_line_checks_json=NULL,bonus_checks_json=NULL,benefits_json=NULL,jd_hard_gaps_json=NULL,
                 output_sha256=?,completion_policy_id=?,finished_at=? WHERE id=? AND status='running'""",
                 (
                     invocation_count,
@@ -532,14 +596,23 @@ class ReviewRepository:
             ).fetchall()
         return {"items": [dict(row) for row in rows], "page": page, "page_size": page_size, "total": total}
 
-    def board(self, *, search: str, sort: str, page: int, page_size: int, status: str = "pending_contact") -> dict[str, Any]:
+    def board(
+        self,
+        *,
+        search: str,
+        sort: str,
+        page: int,
+        page_size: int,
+        status: str = "pending_contact",
+        platform: str = "",
+    ) -> dict[str, Any]:
         current_policy = self.current_policy()
         target_item_status = "early_exit" if status == "early_exit" else "success"
         with connect(self.path) as connection:
             fact = connection.execute("SELECT id FROM candidate_fact_versions ORDER BY seq DESC LIMIT 1").fetchone()
             preference = connection.execute("SELECT id FROM job_preference_versions ORDER BY seq DESC LIMIT 1").fetchone()
             rows = connection.execute(
-                """SELECT r.*,j.stable_job_id,j.title,j.company,j.availability,j.normalized_url,j.current_detail_version_id,j.current_preparation_id,
+                """SELECT r.*,j.platform,j.ingest_mode,j.stable_job_id,j.title,j.company,j.city AS job_city,j.salary AS job_salary,j.availability,j.normalized_url,j.current_detail_version_id,j.current_preparation_id,
                 p.payload_json AS prep_payload_json,
                 (SELECT rf.error_code FROM review_items rf WHERE rf.job_id=r.job_id AND rf.status='failed' AND rf.finished_at>r.finished_at ORDER BY rf.finished_at DESC,rf.id DESC LIMIT 1) AS latest_failure
                 FROM review_items r JOIN jobs j ON j.id=r.job_id
@@ -584,6 +657,7 @@ class ReviewRepository:
         values: list[dict[str, Any]] = []
         token = search.strip().lower()
         numeric_token = token.lstrip("#")
+        normalized_platform = platform.strip().lower()
         from backend.sending.repository import SendRepository
         sending = SendRepository(self.path)
         followups = sending.status_for_jobs([int(row["job_id"]) for row in rows])
@@ -591,6 +665,9 @@ class ReviewRepository:
         for row in rows:
             if blacklisted and matching_blacklisted_company(str(row["company"] or ""), blacklisted):
                 continue
+            if normalized_platform and normalized_platform != "all":
+                if str(row["platform"] or "").strip().lower() != normalized_platform:
+                    continue
             if token:
                 matches_id = numeric_token.isdigit() and int(numeric_token) == int(row["job_id"])
                 matches_text = token in f"{row['stable_job_id']} {row['title']} {row['company']}".lower()
@@ -616,8 +693,18 @@ class ReviewRepository:
                 text = str(value or "").strip()
                 return "" if text.lower() == "unknown" else text
 
-            city = _clean_meta(prep_payload.get("city")) or _clean_meta(job_meta.get("city") if isinstance(job_meta, dict) else "") or _clean_meta(job_data.get("city") if isinstance(job_data, dict) else "")
-            salary = _clean_meta(prep_payload.get("salary")) or _clean_meta(job_meta.get("salary") if isinstance(job_meta, dict) else "") or _clean_meta(job_data.get("salary") if isinstance(job_data, dict) else "")
+            city = (
+                _clean_meta(prep_payload.get("city"))
+                or _clean_meta(row["job_city"])
+                or _clean_meta(job_meta.get("city") if isinstance(job_meta, dict) else "")
+                or _clean_meta(job_data.get("city") if isinstance(job_data, dict) else "")
+            )
+            salary = (
+                _clean_meta(prep_payload.get("salary"))
+                or _clean_meta(row["job_salary"])
+                or _clean_meta(job_meta.get("salary") if isinstance(job_meta, dict) else "")
+                or _clean_meta(job_data.get("salary") if isinstance(job_data, dict) else "")
+            )
             prefs_data = frozen_input.get("preferences", {}) if isinstance(frozen_input, dict) else {}
             if review["decision_type"] == "full":
                 bottom_rules = {
@@ -648,6 +735,13 @@ class ReviewRepository:
             values.append(
                 {
                     "review_item_id": int(row["id"]), "job_id": int(row["job_id"]), "job_ref": row["stable_job_id"],
+                    "platform": str(row["platform"]),
+                    "ingest_mode": str(row["ingest_mode"]),
+                    "capabilities": compute_job_capabilities(
+                        platform=row["platform"],
+                        normalized_url=row["normalized_url"],
+                        stable_job_id=row["stable_job_id"],
+                    ),
                     "title": row["title"], "company": row["company"], "city": city, "salary": salary, "reviewed_at": row["finished_at"],
                     "availability": row["availability"],
                     "detail_url": str(row["normalized_url"] or ""),

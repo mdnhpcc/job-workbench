@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElCollapse, ElCollapseItem, ElDrawer, ElTag } from 'element-plus'
 import type { ReviewItemDetail } from '../../types/reviews'
 import {
@@ -25,6 +25,12 @@ const emit = defineEmits<{
 }>()
 
 const jdCollapse = ref<string[]>([])
+
+const hardGaps = computed(() =>
+  (props.detail?.review?.jd_hard_gaps ?? [])
+    .map(item => String(item ?? '').trim())
+    .filter(Boolean),
+)
 
 watch(
   () => [props.detail?.id, props.modelValue] as const,
@@ -139,6 +145,26 @@ function scoreBarWidth(score: number, key: string): string {
           </div>
         </div>
 
+        <div class="hard-gaps-card">
+          <div class="card-head">
+            <h3>JD 硬缺口清单</h3>
+            <el-tag size="small" :type="hardGaps.length ? 'warning' : 'success'">
+              {{ hardGaps.length ? `${hardGaps.length} 项` : '无明显硬缺口' }}
+            </el-tag>
+          </div>
+          <p class="hard-gaps-note">
+            仅列出 JD 明确要求但当前事实母版暂未覆盖的硬性项，供评估与面试准备参考。
+          </p>
+          <ul v-if="hardGaps.length" class="hard-gaps-list">
+            <li v-for="(gap, index) in hardGaps" :key="index" class="hard-gap-item">
+              {{ gap }}
+            </li>
+          </ul>
+          <p v-else class="hard-gaps-empty">
+            当前未识别到明显硬性缺口（或该历史精筛记录未提取此项）。
+          </p>
+        </div>
+
         <div class="checks-card">
           <h3>底线、加分与福利核查</h3>
           <ul v-if="(detail.review.bottom_line_checks ?? []).length" class="bottom-line-list">
@@ -199,6 +225,7 @@ function scoreBarWidth(score: number, key: string): string {
 .early-exit-card,
 .score-banner,
 .reason-card,
+.hard-gaps-card,
 .checks-card {
   padding: 16px;
   border-radius: 10px;
@@ -345,6 +372,36 @@ function scoreBarWidth(score: number, key: string): string {
   font-size: 14px;
   line-height: 1.6;
   color: #1f2d3d;
+}
+
+.hard-gaps-card {
+  gap: 10px;
+}
+
+.hard-gaps-card h3 {
+  font-size: 15px;
+  color: #1f2d3d;
+}
+
+.hard-gaps-note {
+  font-size: 12px;
+  color: #65738c;
+  line-height: 1.5;
+}
+
+.hard-gaps-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #1f2d3d;
+}
+
+.hard-gaps-empty {
+  font-size: 13px;
+  color: #5b6b82;
 }
 
 .checks-card h3 {

@@ -93,4 +93,190 @@ describe('collection task stop reason', () => {
     expect(legacyHtml).not.toContain('跳过长期不活跃岗位')
     expect(legacyHtml).not.toContain('不活跃跳过')
   })
+
+  it('renders liepin platform badge, frozen single-select summary, unavailable metric label, and liepin stop reasons', async () => {
+    const task: CollectionTask = {
+      id: 'lp-test-only', platform: 'liepin', fixture_id: 'local-basic', status: 'paused',
+      search: {
+        filter_version: 2, keywords: ['后端'], cities: ['深圳'],
+        accepted_types: [], salary_band: null, experience: [], education: [], company_size: [],
+        liepin_filters: { salaryCode: '2', workYearCode: '1$3', eduLevel: null, sortType: '2' },
+      },
+      settings: {
+        max_batches_per_combo: 2, delay_multiplier: 1, daily_list_limit: 15, daily_detail_limit: 40,
+        skip_headhunter: true, skip_inactive_hr: true,
+      },
+      progress: { combinations: [], completed_batches: 1, total_batches: 2, quota_date: '2026-12-26', list_used: 1, detail_used: 3 },
+      counts: { batches: 1, scanned: 8, duplicates: 1, filtered: 2, detail_unavailable: 5, detail_success: 1 },
+      created_at: '', updated_at: '', stop_reason: 'liepin_login_wall_consecutive',
+    }
+    const html = await renderToString(h(TaskProgress, { task, options }))
+    expect(html).toContain('猎聘')
+    expect(html).toContain('页面年薪：10-15万')
+    expect(html).toContain('经验：1-3年')
+    expect(html).toContain('学历：不限')
+    expect(html).toContain('排序：最新')
+    expect(html).toContain('不可用跳过')
+    expect(html).not.toContain('停招跳过')
+    expect(html).not.toContain('跳过长期不活跃岗位')
+    expect(html).not.toContain('不活跃跳过')
+    expect(html).toContain('连续 5 个猎聘岗位触发登录墙')
+
+    const loginTask: CollectionTask = { ...task, status: 'failed', stop_reason: 'safety_login_required' }
+    const loginHtml = await renderToString(h(TaskProgress, { task: loginTask, options }))
+    expect(loginHtml).toContain('猎聘登录状态已失效，请重新登录后再采集')
+  })
+
+  it('renders 51job and zhilian summaries cleanly without 搜索不限 or BOSS-only labels', async () => {
+    const job51Task: CollectionTask = {
+      id: 'j51-test-only', platform: '51job', fixture_id: 'local-basic', status: 'completed',
+      search: {
+        filter_version: 2, keywords: ['Python'], cities: ['广州'],
+        accepted_types: [], salary_band: null, experience: [], education: [], company_size: [],
+      },
+      settings: {
+        max_batches_per_combo: 3, delay_multiplier: 1, daily_list_limit: 20, daily_detail_limit: 120,
+        skip_headhunter: true, skip_inactive_hr: true,
+      },
+      progress: { combinations: [], completed_batches: 1, total_batches: 3, quota_date: '2026-12-27', list_used: 1, detail_used: 2 },
+      counts: { batches: 1, scanned: 4, filtered: 1, detail_unavailable: 1, detail_success: 2, qualified_new: 2 },
+      created_at: '', updated_at: '', stop_reason: 'job51_transient_timeout',
+    }
+    const job51Html = await renderToString(h(TaskProgress, { task: job51Task, options }))
+    expect(job51Html).toContain('前程无忧')
+    expect(job51Html).toContain('Python · 广州 · 本地薪资过滤：不限')
+    expect(job51Html).toContain('额外过滤：跳过猎头/代招')
+    expect(job51Html).not.toContain('过滤标题不相关岗位')
+    expect(job51Html).not.toContain('搜索不限')
+    expect(job51Html).not.toContain('跳过长期不活跃岗位')
+    expect(job51Html).not.toContain('不活跃跳过')
+    expect(job51Html).toContain('不可用跳过')
+    expect(job51Html).not.toContain('停招跳过')
+    expect(job51Html).toContain('前程无忧请求临时超时')
+
+    const job51OffHtml = await renderToString(h(TaskProgress, {
+      task: { ...job51Task, settings: { ...job51Task.settings, filter_irrelevant_titles: false } },
+      options,
+    }))
+    expect(job51OffHtml).not.toContain('过滤标题不相关岗位')
+
+    const job51LegacyOnHtml = await renderToString(h(TaskProgress, {
+      task: { ...job51Task, settings: { ...job51Task.settings, filter_irrelevant_titles: true } },
+      options,
+    }))
+    expect(job51LegacyOnHtml).toContain('跳过猎头/代招、过滤标题不相关岗位')
+
+    const zhilianTask: CollectionTask = {
+      id: 'zl-test-only', platform: 'zhilian', fixture_id: 'local-basic', status: 'failed',
+      search: {
+        filter_version: 2, keywords: ['后端'], cities: ['北京'],
+        accepted_types: [], salary_band: null, experience: [], education: [], company_size: [],
+      },
+      settings: {
+        max_batches_per_combo: 3, delay_multiplier: 1, daily_list_limit: 20, daily_detail_limit: 100,
+        skip_inactive_hr: true, filter_irrelevant_titles: true,
+      },
+      progress: { combinations: [], completed_batches: 1, total_batches: 3, quota_date: '2026-12-27', list_used: 1, detail_used: 2 },
+      counts: { batches: 1, scanned: 3, detail_unavailable: 1, detail_success: 2, qualified_new: 2 },
+      created_at: '', updated_at: '', stop_reason: 'ZHILIAN_SEARCH_SUBMIT_FAILED:button_missing',
+    }
+    const zhilianHtml = await renderToString(h(TaskProgress, { task: zhilianTask, options }))
+    expect(zhilianHtml).toContain('智联招聘')
+    expect(zhilianHtml).toContain('后端 · 北京 · 本地薪资过滤：不限 · 额外过滤：无')
+    expect(zhilianHtml).not.toContain('搜索不限')
+    expect(zhilianHtml).not.toContain('过滤标题不相关岗位')
+    expect(zhilianHtml).not.toContain('跳过长期不活跃岗位')
+    expect(zhilianHtml).toContain('不可用跳过')
+    expect(zhilianHtml).toContain('智联招聘搜索提交失败，已安全停止')
+
+    // With official multi-select filters selected, TaskProgress renders localized Chinese filter summaries
+    const job51FilteredHtml = await renderToString(h(TaskProgress, {
+      task: {
+        ...job51Task,
+        search: {
+          ...job51Task.search,
+          job51_filters: {
+            salary: ['201', '06', '07'],
+            workYear: ['02', '03'],
+            degree: ['04'],
+            jobType: ['01'],
+            companyType: ['05'],
+            companySize: ['03'],
+          },
+        },
+      },
+      options,
+    }))
+    expect(job51FilteredHtml).toContain('月薪：8千以下、0.8-1万、1-1.5万')
+    expect(job51FilteredHtml).toContain('工作年限：1-3年、3-5年')
+    expect(job51FilteredHtml).toContain('学历：本科')
+    expect(job51FilteredHtml).toContain('工作类型：全职')
+    expect(job51FilteredHtml).toContain('公司性质：民营')
+    expect(job51FilteredHtml).toContain('公司规模：150-500人')
+
+    // Backward compatibility: legacy string salary snapshots ("06", "03", "07,08", "") render safely
+    const job51LegacySingleHtml = await renderToString(h(TaskProgress, {
+      task: {
+        ...job51Task,
+        search: {
+          ...job51Task.search,
+          job51_filters: {
+            salary: '03' as unknown as string[],
+            workYear: [],
+            degree: [],
+            jobType: [],
+            companyType: [],
+            companySize: [],
+          },
+        },
+      },
+      options,
+    }))
+    expect(job51LegacySingleHtml).toContain('月薪：3-4.5千')
+
+    const job51LegacyCommaHtml = await renderToString(h(TaskProgress, {
+      task: {
+        ...job51Task,
+        search: {
+          ...job51Task.search,
+          job51_filters: {
+            salary: '07,08' as unknown as string[],
+            workYear: [],
+            degree: [],
+            jobType: [],
+            companyType: [],
+            companySize: [],
+          },
+        },
+      },
+      options,
+    }))
+    expect(job51LegacyCommaHtml).toContain('月薪：1-1.5万、1.5-2万')
+
+    const zhilianFilteredHtml = await renderToString(h(TaskProgress, {
+      task: {
+        ...zhilianTask,
+        search: {
+          ...zhilianTask.search,
+          zhilian_filters: {
+            sl: '10001,15000',
+            el: ['4', '3'],
+            we: ['-1', '0103'],
+            ct: ['5', '6;10'],
+            fs: ['7'],
+            cs: ['3'],
+            et: ['2'],
+          },
+        },
+      },
+      options,
+    }))
+    expect(zhilianFilteredHtml).toContain('薪资：10K-15K')
+    expect(zhilianFilteredHtml).toContain('学历：本科、硕士')
+    expect(zhilianFilteredHtml).toContain('经验：经验不限、1-3年')
+    expect(zhilianFilteredHtml).toContain('公司性质：民营、机关/事业单位')
+    expect(zhilianFilteredHtml).toContain('融资阶段：已上市')
+    expect(zhilianFilteredHtml).toContain('公司人数：100-299人')
+    expect(zhilianFilteredHtml).toContain('工作性质：全职')
+  })
 })

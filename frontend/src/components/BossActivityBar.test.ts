@@ -5,13 +5,66 @@ import type { Component, VNode } from 'vue'
 import { compileScript, compileTemplate, parse } from 'vue/compiler-sfc'
 import BossActivityBar from './BossActivityBar.vue'
 import barSource from './BossActivityBar.vue?raw'
-import { BOSS_ACTIVITY_EVENT, notifyBossActivityChanged } from '../api/settings'
+import {
+  ACTIVITY_PLATFORM_CHANGE_EVENT,
+  BOSS_ACTIVITY_EVENT,
+  notifyActivityPlatformChanged,
+  notifyBossActivityChanged,
+} from '../api/settings'
 
 const routeState = reactive({ fullPath: '/settings' })
 
 vi.mock('vue-router', () => ({
   useRoute: () => routeState,
 }))
+
+vi.mock('element-plus', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    ElMessage: {
+      error: vi.fn(),
+      success: vi.fn(),
+      info: vi.fn(),
+      warning: vi.fn(),
+    },
+    ElSelect: defineComponent({
+      props: {
+        modelValue: [String, Number],
+        disabled: Boolean,
+        placeholder: String,
+        size: String,
+        popperClass: String,
+      },
+      emits: ['update:modelValue', 'change'],
+      setup(props, { slots, emit, attrs }) {
+        return () =>
+          h(
+            'select',
+            {
+              ...attrs,
+              value: props.modelValue ?? '',
+              disabled: props.disabled,
+              onChange: (val: unknown) => {
+                const next =
+                  typeof val === 'string' || typeof val === 'number'
+                    ? val
+                    : ((val as { target?: { value?: string } })?.target?.value ?? '')
+                emit('update:modelValue', next)
+                emit('change', next)
+              },
+            },
+            slots.default?.(),
+          )
+      },
+    }),
+    ElOption: defineComponent({
+      props: { label: String, value: [String, Number] },
+      setup(props) {
+        return () => h('option', { value: props.value }, props.label)
+      },
+    }),
+  }
+})
 
 function clientComponent(component: Component, source: string, filename: string) {
   const { descriptor } = parse(source, { filename })
@@ -330,6 +383,314 @@ describe('BossActivityBar', () => {
 
       await vi.waitFor(() => {
         expect(cleared).toBe(true)
+        expect(collectText(root)).not.toContain('风控冷却中')
+      })
+    } finally {
+      unmount()
+    }
+  })
+
+  it('switches to liepin via native select, hides sent chip, shows liepin cooldown and clears liepin cooldown', async () => {
+    const winMock = createWindowMock()
+    vi.stubGlobal('window', winMock)
+
+    let liepinCleared = false
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/session')) {
+        return new Response(JSON.stringify({ session_token: 'tok-lp' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/settings/risk-cooldown/clear?platform=liepin') && init?.method === 'POST') {
+        liepinCleared = true
+        return new Response(JSON.stringify({
+          platform: 'liepin',
+          active: false,
+          remaining_seconds: 0,
+          remaining_minutes: 0,
+          module: '',
+          reason_code: '',
+          triggered_at: '',
+          expires_at: '',
+          message: '',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.includes('/api/settings/boss-activity/today?platform=liepin')) {
+        return new Response(JSON.stringify({
+          platform: 'liepin',
+          display_name: '猎聘',
+          supports_sending: false,
+          platforms: [
+            { platform: 'boss', display_name: 'BOSS直聘', supports_sending: true, cooldown_active: false },
+            { platform: 'liepin', display_name: '猎聘', supports_sending: false, cooldown_active: !liepinCleared },
+          ],
+          date: '2026-12-26',
+          list_used: 3,
+          list_limit: 15,
+          list_level: 'normal',
+          detail_used: 8,
+          detail_limit: 40,
+          detail_level: 'normal',
+          jobs_added_today: 2,
+          sent_today: 0,
+          sent_limit: 0,
+          sent_level: 'normal',
+          risk_cooldown: liepinCleared
+            ? { active: false, remaining_seconds: 0, remaining_minutes: 0, module: '', reason_code: '', triggered_at: '', expires_at: '', message: '' }
+            : { active: true, remaining_seconds: 600, remaining_minutes: 10, module: 'collection', reason_code: 'liepin_login_wall_consecutive', triggered_at: '', expires_at: '', message: '猎聘冷却中' },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        platform: 'boss',
+        display_name: 'BOSS直聘',
+        supports_sending: true,
+        platforms: [
+          { platform: 'boss', display_name: 'BOSS直聘', supports_sending: true, cooldown_active: false },
+          { platform: 'liepin', display_name: '猎聘', supports_sending: false, cooldown_active: !liepinCleared },
+        ],
+        date: '2026-12-26',
+        list_used: 1,
+        list_limit: 60,
+        list_level: 'normal',
+        detail_used: 2,
+        detail_limit: 150,
+        detail_level: 'normal',
+        jobs_added_today: 1,
+        sent_today: 4,
+        sent_limit: 150,
+        sent_level: 'normal',
+        risk_cooldown: { active: false, remaining_seconds: 0, remaining_minutes: 0, module: '', reason_code: '', triggered_at: '', expires_at: '', message: '' },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const comp = clientComponent(BossActivityBar, barSource, 'BossActivityBar.vue')
+    const { root, unmount } = mount(h(comp))
+    try {
+      await vi.waitFor(() => {
+        expect(collectText(root)).toContain('已发送 4/150')
+      })
+
+      // Cross-platform alert dot appears while viewing BOSS because Liepin is in cooldown
+      const dot = findByTag(root, 'span').find(s => String(s.props.class ?? '').includes('cross-platform-cooldown-dot'))
+      expect(dot).toBeDefined()
+      expect(dot?.props.title).toContain('猎聘正处于风控冷却中')
+
+      // Switch to Liepin via native select
+      const select = findByTag(root, 'select')[0]
+      expect(select).toBeDefined()
+      expect(select.props['aria-label']).toBe('切换今日交互平台')
+      select.props.onChange({ target: { value: 'liepin' } })
+
+      await vi.waitFor(() => {
+        expect(collectText(root)).toContain('列表 3/15')
+        expect(collectText(root)).toContain('详情 8/40')
+        expect(collectText(root)).toContain('连续触发登录墙')
+      })
+      expect(collectText(root)).not.toContain('已发送')
+      // Alert dot disappears while viewing the cooled platform itself
+      expect(findByTag(root, 'span').find(s => String(s.props.class ?? '').includes('cross-platform-cooldown-dot'))).toBeUndefined()
+
+      // Clear Liepin cooldown
+      const clearBtn = findByTag(root, 'button').find(b => collectText(b).includes('解除冷却'))
+      expect(clearBtn).toBeDefined()
+      clearBtn!.props.onClick()
+
+      await vi.waitFor(() => {
+        expect(liepinCleared).toBe(true)
+        expect(collectText(root)).not.toContain('风控冷却中')
+      })
+    } finally {
+      unmount()
+    }
+  })
+
+  it('syncs platform on ACTIVITY_PLATFORM_CHANGE_EVENT, ignores stale responses, and cleans up listener', async () => {
+    const winMock = createWindowMock()
+    vi.stubGlobal('window', winMock)
+
+    const resolvers: Array<{ url: string; resolve: (resp: Response) => void }> = []
+    const fetchMock = vi.fn((url: string) => {
+      return new Promise<Response>(resolve => {
+        resolvers.push({ url, resolve })
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const comp = clientComponent(BossActivityBar, barSource, 'BossActivityBar.vue')
+    const { root, unmount } = mount(h(comp))
+    try {
+      expect(winMock.addEventListener).toHaveBeenCalledWith(ACTIVITY_PLATFORM_CHANGE_EVENT, expect.any(Function))
+      await vi.waitFor(() => {
+        expect(resolvers.length).toBe(1)
+      })
+
+      // Dispatch platform switch to liepin BEFORE the slow initial BOSS request finishes
+      notifyActivityPlatformChanged('liepin')
+      await vi.waitFor(() => {
+        expect(resolvers.length).toBe(2)
+      })
+      expect(resolvers[1].url).toContain('/api/settings/boss-activity/today?platform=liepin')
+
+      // Resolve Liepin first
+      resolvers[1].resolve(new Response(JSON.stringify({
+        platform: 'liepin',
+        display_name: '猎聘',
+        supports_sending: false,
+        date: '2026-12-26',
+        list_used: 2,
+        list_limit: 15,
+        list_level: 'normal',
+        detail_used: 4,
+        detail_limit: 40,
+        detail_level: 'normal',
+        jobs_added_today: 1,
+        sent_today: 0,
+        sent_limit: 0,
+        sent_level: 'normal',
+      }), { status: 200 }))
+      await vi.waitFor(() => {
+        expect(collectText(root)).toContain('列表 2/15')
+      })
+
+      // Resolve slow stale BOSS request second -> must NOT overwrite Liepin display
+      resolvers[0].resolve(new Response(JSON.stringify({
+        platform: 'boss',
+        display_name: 'BOSS直聘',
+        supports_sending: true,
+        date: '2026-12-26',
+        list_used: 55,
+        list_limit: 60,
+        list_level: 'warning',
+        detail_used: 120,
+        detail_limit: 150,
+        detail_level: 'warning',
+        jobs_added_today: 10,
+        sent_today: 9,
+        sent_limit: 150,
+        sent_level: 'normal',
+      }), { status: 200 }))
+      await nextTick()
+      await nextTick()
+      expect(collectText(root)).toContain('列表 2/15')
+      expect(collectText(root)).not.toContain('列表 55/60')
+    } finally {
+      unmount()
+      expect(winMock.removeEventListener).toHaveBeenCalledWith(ACTIVITY_PLATFORM_CHANGE_EVENT, expect.any(Function))
+    }
+  })
+
+  it('includes 4 platforms in fallback options and supports zhilian/51job cooldown dot and clear', async () => {
+    const winMock = createWindowMock()
+    vi.stubGlobal('window', winMock)
+
+    let zhilianCleared = false
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/session')) {
+        return new Response(JSON.stringify({ session_token: 'tok-zl' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/settings/risk-cooldown/clear?platform=zhilian') && init?.method === 'POST') {
+        zhilianCleared = true
+        return new Response(JSON.stringify({
+          platform: 'zhilian',
+          active: false,
+          remaining_seconds: 0,
+          remaining_minutes: 0,
+          module: '',
+          reason_code: '',
+          triggered_at: '',
+          expires_at: '',
+          message: '',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.includes('platform=zhilian')) {
+        return new Response(JSON.stringify({
+          platform: 'zhilian',
+          display_name: '智联招聘',
+          supports_sending: false,
+          date: '2026-12-27',
+          list_used: 1,
+          list_limit: 20,
+          list_level: 'normal',
+          detail_used: 2,
+          detail_limit: 100,
+          detail_level: 'normal',
+          jobs_added_today: 2,
+          sent_today: 0,
+          sent_limit: 0,
+          sent_level: 'normal',
+          risk_cooldown: zhilianCleared
+            ? { active: false, remaining_seconds: 0, remaining_minutes: 0, module: '', reason_code: '', triggered_at: '', expires_at: '', message: '' }
+            : { active: true, remaining_seconds: 600, remaining_minutes: 10, module: 'collection', reason_code: 'safety_login_required', triggered_at: '', expires_at: '', message: '智联冷却中' },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.includes('platform=51job')) {
+        return new Response(JSON.stringify({
+          platform: '51job',
+          supports_sending: false,
+          date: '2026-12-27',
+          list_used: 2,
+          list_limit: 20,
+          list_level: 'normal',
+          detail_used: 2,
+          detail_limit: 120,
+          detail_level: 'normal',
+          jobs_added_today: 2,
+          sent_today: 0,
+          sent_limit: 0,
+          sent_level: 'normal',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        platform: 'boss',
+        display_name: 'BOSS直聘',
+        supports_sending: true,
+        date: '2026-12-27',
+        list_used: 0,
+        list_limit: 60,
+        list_level: 'normal',
+        detail_used: 0,
+        detail_limit: 150,
+        detail_level: 'normal',
+        jobs_added_today: 0,
+        sent_today: 0,
+        sent_limit: 150,
+        sent_level: 'normal',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const comp = clientComponent(BossActivityBar, barSource, 'BossActivityBar.vue')
+    const { root, unmount } = mount(h(comp))
+    try {
+      await vi.waitFor(() => {
+        expect(collectText(root)).toContain('列表 0/60')
+      })
+      const options = findByTag(root, 'option').map(o => o.props.value)
+      expect(options).toEqual(['boss', 'liepin', '51job', 'zhilian'])
+
+      const select = findByTag(root, 'select')[0]
+      select.props.onChange({ target: { value: '51job' } })
+      await vi.waitFor(() => {
+        expect(collectText(root)).toContain('列表 2/20')
+      })
+      expect(collectText(root)).not.toContain('已发送')
+      expect(findByTag(root, 'div')[0].props['aria-label']).toBe('今日 前程无忧 交互')
+
+      select.props.onChange({ target: { value: 'zhilian' } })
+      await vi.waitFor(() => {
+        expect(collectText(root)).toContain('智联招聘登录失效')
+      })
+      expect(collectText(root)).not.toContain('已发送')
+      const clearBtn = findByTag(root, 'button').find(b => collectText(b).includes('解除冷却'))
+      expect(clearBtn).toBeDefined()
+      clearBtn!.props.onClick()
+      await vi.waitFor(() => {
+        expect(zhilianCleared).toBe(true)
         expect(collectText(root)).not.toContain('风控冷却中')
       })
     } finally {

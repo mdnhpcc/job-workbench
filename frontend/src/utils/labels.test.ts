@@ -20,6 +20,7 @@ import {
   formatUnifiedBenefits,
   isBottomLineTriggered,
   jobAvailabilityLabel,
+  jobUnavailableReasonLabel,
   materialErrorLabel,
   materialRequestKindLabel,
   materialStatusLabel,
@@ -547,6 +548,13 @@ describe('Chinese UI label helpers and review/board rendering', () => {
     expect(sendErrorLabel('SEND_NOT_STABLE')).toContain('状态未稳定')
     expect(sendErrorLabel('captcha')).toContain('验证码')
     expect(sendErrorLabel('RISK_COOLDOWN_ACTIVE')).toContain('风控冷却')
+    expect(SEND_ERROR_LABELS.PLATFORM_SEND_UNSUPPORTED).toContain('连接器发送')
+    expect(MATERIAL_ERROR_LABELS.PLATFORM_SEND_UNSUPPORTED).toContain('连接器发送')
+    expect(sendErrorLabel('PLATFORM_SEND_UNSUPPORTED')).toContain('人工投递')
+    expect(materialErrorLabel('PLATFORM_SEND_UNSUPPORTED')).toContain('人工投递')
+    expect(
+      resolveMaterialApiError(new ApiError('PLATFORM_SEND_UNSUPPORTED', 'fallback', 409), '失败'),
+    ).toContain('连接器发送')
     expect(sendErrorLabel('UNKNOWN_CUSTOM_CODE')).toBe('UNKNOWN_CUSTOM_CODE')
     expect(sendErrorLabel('')).toBe('')
   })
@@ -563,5 +571,80 @@ describe('Chinese UI label helpers and review/board rendering', () => {
     expect(riskCooldownModuleLabel('monitoring')).toBe('回复监测')
     expect(riskCooldownReasonLabel('safety_captcha')).toBe('验证码/安全验证')
     expect(riskCooldownReasonLabel('rate_limit')).toBe('频率限制')
+  })
+
+  it('localizes liepin collection, prefilter, unavailable, and cooldown labels while preserving BOSS defaults', () => {
+    expect(PREFILTER_REASON_LABELS.unavailable_previously).toBe('历史已标记不可用（停招/登录墙/越界）')
+    expect(prefilterReasonLabel('unavailable_previously')).toBe('历史已标记不可用（停招/登录墙/越界）')
+    expect(collectionStopReasonLabel('liepin_login_wall_consecutive')).toContain('连续 5 个猎聘岗位触发登录墙')
+    expect(collectionStopReasonLabel('safety_login_required')).toBe('BOSS 直聘登录状态已失效，请重新登录后再采集')
+    expect(collectionStopReasonLabel('safety_login_required', 'boss')).toBe('BOSS 直聘登录状态已失效，请重新登录后再采集')
+    expect(collectionStopReasonLabel('safety_login_required', 'liepin')).toBe('猎聘登录状态已失效，请重新登录后再采集')
+    expect(collectionStopReasonLabel('job_unavailable:liepin_login_wall')).toContain('登录墙')
+    expect(jobUnavailableReasonLabel('job_unavailable:job_closed')).toContain('停招')
+    expect(jobUnavailableReasonLabel('job_unavailable:empty_jd')).toContain('详情内容为空')
+    expect(jobUnavailableReasonLabel('job_unavailable:cleaned_jd_insufficient')).toContain('正文不足')
+    expect(riskCooldownReasonLabel('liepin_login_wall_consecutive')).toBe('连续触发登录墙')
+    expect(riskCooldownReasonLabel('safety_login_required', 'liepin')).toBe('猎聘登录失效')
+    expect(riskCooldownReasonLabel('safety_login_required')).toBe('登录失效')
+  })
+
+  it('localizes 51job and zhilian prefilter, stop, prefix, and cooldown reason codes cleanly', () => {
+    expect(PREFILTER_REASON_LABELS.irrelevant_title_rejected).toBe('标题与关键词不相关')
+    expect(PREFILTER_REASON_LABELS.detail_filtered).toBe('详情二次过滤跳过')
+    expect(prefilterReasonLabel('irrelevant_title_rejected')).toBe('标题与关键词不相关')
+    expect(collectionStopReasonLabel('job51_transient_timeout')).toContain('前程无忧请求临时超时')
+    expect(collectionStopReasonLabel('job51_fetch_aborted_timeout')).toContain('前程无忧页内请求等待超时')
+    expect(collectionStopReasonLabel('job51_empty_evaluate')).toContain('前程无忧页内请求未返回结果')
+    expect(collectionStopReasonLabel('job51_transient_fetch_error')).toContain('前程无忧页内请求发生临时异常')
+    expect(collectionStopReasonLabel('job51_ui_filter_failed')).toContain('前程无忧页面官方筛选项未能生效')
+    expect(collectionStopReasonLabel('job51_ui_filter_failed')).toContain('继续原任务')
+    expect(collectionStopReasonLabel('JOB51_RESPONSE_INVALID_JSON')).toContain('合法 JSON')
+    expect(collectionStopReasonLabel('JOB51_RESPONSE_INVALID_STRUCTURE')).toContain('数据结构异常')
+    expect(collectionStopReasonLabel('ZHILIAN_SEARCH_NOT_CONFIRMED')).toContain('智联招聘搜索结果')
+    expect(collectionStopReasonLabel('ZHILIAN_SEARCH_CONTROLS_MISSING')).toContain('搜索框或搜索按钮')
+    expect(collectionStopReasonLabel('ZHILIAN_SEARCH_SUBMIT_FAILED')).toBe('智联招聘搜索提交失败，已安全停止')
+    expect(collectionStopReasonLabel('ZHILIAN_SEARCH_SUBMIT_FAILED:button_missing')).toBe('智联招聘搜索提交失败，已安全停止')
+    expect(collectionStopReasonLabel('zhilian_split_click_miss')).toContain('未能点中目标岗位卡片')
+    expect(collectionStopReasonLabel('zhilian_split_detail_timeout')).toContain('双栏右侧详情加载超时')
+    expect(collectionStopReasonLabel('detail_filtered:irrelevant_title_rejected')).toBe('详情二次过滤（标题与关键词不相关）')
+    expect(collectionStopReasonLabel('detail_filtered:unknown_sub')).toBe('详情二次过滤跳过')
+    expect(collectionStopReasonLabel('safety_login_required', '51job')).toBe('前程无忧登录状态已失效，请重新登录后再采集')
+    expect(collectionStopReasonLabel('safety_login_required', 'zhilian')).toBe('智联招聘登录状态已失效，请重新登录后再采集')
+    expect(riskCooldownReasonLabel('login_required', '51job')).toBe('前程无忧登录失效')
+    expect(riskCooldownReasonLabel('safety_login_required', '51job')).toBe('前程无忧登录失效')
+    expect(riskCooldownReasonLabel('login_required', 'zhilian')).toBe('智联招聘登录失效')
+    expect(riskCooldownReasonLabel('safety_login_required', 'zhilian')).toBe('智联招聘登录失效')
+    expect(riskCooldownReasonLabel('login_required', 'boss')).toBe('登录失效')
+  })
+
+  it('localizes connector_terminal CDP endpoint and address errors to Chinese guidance without hardcoded ports', () => {
+    const endpointErrors = [
+      'connector_terminal:CDP_ENDPOINT_ERROR:init:2026-12-28T02:05:33.856+00:00',
+      'connector_terminal:CDP_ENDPOINT_TIMEOUT:init:2026-12-28T02:05:33.856+00:00',
+      'connector_terminal:CDP_ENDPOINT_STATUS:init:2026-12-28T02:05:33.856+00:00',
+      'connector_terminal:CDP_WS_TIMEOUT:init:2026-12-28T02:05:33.856+00:00',
+    ]
+    for (const raw of endpointErrors) {
+      const label = collectionStopReasonLabel(raw)
+      expect(label).toContain('设置 → 连接与模型')
+      expect(label).toContain('专用 Chrome')
+      expect(label).not.toContain('connector_terminal')
+      expect(label).not.toContain('9222')
+      expect(label).not.toContain('9223')
+    }
+
+    const addressErrors = [
+      'connector_terminal:LOOPBACK_CDP_REQUIRED:init:2026-12-28T02:05:33.856+00:00',
+      'connector_terminal:INVALID_WS_ADDRESS:init:2026-12-28T02:05:33.856+00:00',
+    ]
+    for (const raw of addressErrors) {
+      const label = collectionStopReasonLabel(raw)
+      expect(label).toContain('设置 → 连接与模型')
+      expect(label).toContain('调试地址')
+      expect(label).not.toContain('connector_terminal')
+      expect(label).not.toContain('9222')
+      expect(label).not.toContain('9223')
+    }
   })
 })

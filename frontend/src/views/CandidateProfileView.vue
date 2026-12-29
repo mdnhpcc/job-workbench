@@ -28,6 +28,7 @@ import type {
   ImportResolution,
   UnclassifiedText,
 } from '../types/candidate'
+import type { ResumeThemeId } from '../types/materials'
 import {
   candidateSelectionForFacts,
   emptyFacts,
@@ -63,12 +64,14 @@ const selectionSavedConfirmed = ref(false)
 const selectionReady = computed(() => Boolean(selectionId.value && selectionSavedConfirmed.value))
 const pendingPreview = ref<ImportPreview | null>(null)
 const saving = ref(false)
+const preferencesSaving = ref(false)
 const reviewConfirmed = ref(false)
 const photoReading = ref(false)
 const masterPreviewOpen = ref(false)
 const masterPreviewLoading = ref(false)
 const masterPreviewHtml = ref('')
 const masterPreviewError = ref('')
+const masterPreviewTheme = ref<ResumeThemeId>('classic-blue')
 const factSaveError = ref('')
 const factSaveIssues = ref<ValidationIssue[]>([])
 const selectionSaveError = ref('')
@@ -197,12 +200,14 @@ async function publishFacts() {
 }
 
 async function publishPreferences() {
+  if (preferencesSaving.value) return
   const minK = preferences.value.salary_min_k ?? null
   const maxK = preferences.value.salary_max_k ?? null
   if (minK !== null && maxK !== null && minK > maxK) {
     ElMessage.error('最低月薪不能高于最高月薪')
     return
   }
+  preferencesSaving.value = true
   try {
     const saved = await savePreferences(preferenceId.value, {
       ...cloneProfileValue(preferences.value),
@@ -214,6 +219,8 @@ async function publishPreferences() {
     ElMessage.success('求职偏好已独立保存')
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    preferencesSaving.value = false
   }
 }
 
@@ -242,18 +249,34 @@ async function publishSelection() {
   }
 }
 
-async function openMasterPreview() {
+async function loadMasterPreview(themeId?: ResumeThemeId) {
   prunePresentation(facts.value)
-  masterPreviewOpen.value = true
   masterPreviewLoading.value = true
   masterPreviewError.value = ''
   try {
-    masterPreviewHtml.value = (await previewMasterFacts(cloneProfileValue(facts.value))).html
+    const res = await previewMasterFacts(cloneProfileValue(facts.value), themeId)
+    masterPreviewHtml.value = res.html
+    if (res.theme_id) {
+      masterPreviewTheme.value = res.theme_id
+    } else if (themeId) {
+      masterPreviewTheme.value = themeId
+    }
   } catch (e) {
     masterPreviewError.value = e instanceof Error ? e.message : '本地母版预览生成失败'
   } finally {
     masterPreviewLoading.value = false
   }
+}
+
+async function openMasterPreview() {
+  masterPreviewOpen.value = true
+  await loadMasterPreview()
+}
+
+async function switchMasterPreviewTheme(themeId: ResumeThemeId) {
+  if (masterPreviewLoading.value) return
+  masterPreviewTheme.value = themeId
+  await loadMasterPreview(themeId)
 }
 
 onMounted(load)
@@ -278,12 +301,22 @@ onMounted(load)
         :closable="false"
         :title="`正在审核 ${pendingPreview.filename}；未分类文字 ${unresolved.length} 条。`"
       />
-      <el-alert
-        v-if="factId && !selectionReady"
-        type="info"
-        :closable="false"
-        title="已完成事实资料，还需在「简历选择」页签确认显示数量并保存，才能在岗位看板生成定制简历。"
-      />
+      <div v-if="factId && !selectionReady" class="selection-ready-banner">
+        <el-alert
+          type="info"
+          :closable="false"
+          title="已完成事实资料，还需在「简历选择」页签确认显示数量并保存，才能在岗位看板生成定制简历。"
+        />
+        <el-button
+          v-if="active !== 'selection'"
+          size="small"
+          type="primary"
+          plain
+          @click="active = 'selection'"
+        >
+          立即前往简历选择 →
+        </el-button>
+      </div>
       <el-tabs v-model="active" class="tabs">
         <el-tab-pane :label="`事实资料（${factId ? '已保存' : '待保存'}）`" name="facts">
           <FactEditor
@@ -325,12 +358,14 @@ onMounted(load)
             :loading="masterPreviewLoading"
             :html="masterPreviewHtml"
             :error="masterPreviewError"
+            :theme-id="masterPreviewTheme"
+            @select-theme="switchMasterPreviewTheme"
           />
         </el-tab-pane>
         <el-tab-pane :label="`求职偏好（${preferenceId ? '已保存' : '待保存'}）`" name="preferences">
           <PreferenceEditor v-model="preferences" />
           <div class="save">
-            <el-button type="primary" @click="publishPreferences">保存求职偏好</el-button>
+            <el-button type="primary" :loading="preferencesSaving" :disabled="preferencesSaving" @click="publishPreferences">保存求职偏好</el-button>
           </div>
         </el-tab-pane>
         <el-tab-pane :label="`简历选择（${selectionReady ? '已保存' : '待保存'}）`" name="selection">
@@ -375,6 +410,18 @@ onMounted(load)
   display: flex;
   justify-content: flex-end;
   align-items: center;
+}
+
+.selection-ready-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.selection-ready-banner :deep(.el-alert) {
+  flex: 1;
+  min-width: 260px;
 }
 
 .tabs {

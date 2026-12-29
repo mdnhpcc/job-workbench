@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import os
+from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -60,8 +62,37 @@ def _find_chrome_executable() -> str | None:
     return None
 
 
+def _has_macos_chrome_app() -> bool:
+    """Return True if Google Chrome.app exists in standard macOS Applications folders."""
+    for app_path in (
+        Path("/Applications/Google Chrome.app"),
+        Path.home() / "Applications" / "Google Chrome.app",
+    ):
+        try:
+            if app_path.exists():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _open_url_in_preferred_browser(url: str) -> None:
     """Open url in the user's normal Chrome browser if available, else fall back to webbrowser."""
+    if sys.platform == "darwin":
+        if _has_macos_chrome_app():
+            try:
+                subprocess.Popen(
+                    ["open", "-a", "Google Chrome", url],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except OSError:
+                pass
+        webbrowser.open(url)
+        return
+
     chrome_exe = _find_chrome_executable()
     if chrome_exe:
         try:

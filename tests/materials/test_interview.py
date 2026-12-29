@@ -231,3 +231,253 @@ def test_historical_preparation_contract_version_drift_fails_closed(tmp_path, fi
     with pytest.raises(MaterialIntegrityError, match="INTERVIEW_PREPARATION_VERSION_DRIFT"):
         prepare_interview(path, TEMPLATES, jobs[0], resume["id"], "simulation", "intensive", 30)
     assert path.read_bytes() == before
+
+
+def test_manual_followup_bound_resume_is_recognized_in_interview_options_and_prepare(tmp_path):
+    from backend.sending.repository import SendRepository
+
+    path, jobs = stage5_database(tmp_path, 1)
+    _, submitted = _resume(path, jobs[0], "手动投递简历")
+    SendRepository(path).followup(jobs[0], "awaiting_reply", 0, resume_version_id=submitted["id"])
+    # Create a newer unsubmitted draft after the manually submitted resume
+    _, newer_draft = _resume(path, jobs[0], "较新未投草稿")
+
+    options = resume_options(path, jobs[0])
+    assert options["preferred_resume_version_id"] == submitted["id"]
+    by_id = {item["resume_version_id"]: item for item in options["resumes"]}
+    assert by_id[submitted["id"]]["has_image_send_record"] is False
+    assert by_id[submitted["id"]]["has_manual_apply_record"] is True
+    assert by_id[submitted["id"]]["is_submitted"] is True
+    assert by_id[submitted["id"]]["send_note"] == "已记录手动投递使用"
+    assert by_id[newer_draft["id"]]["has_manual_apply_record"] is False
+    assert by_id[newer_draft["id"]]["is_submitted"] is False
+    assert by_id[newer_draft["id"]]["send_note"] == "未记录简历发送"
+
+    prepared = prepare_interview(path, TEMPLATES, jobs[0], submitted["id"], "simulation", "standard", 30)
+    assert prepared["has_image_send_record"] is False
+    assert prepared["has_manual_apply_record"] is True
+    assert prepared["is_submitted"] is True
+    assert prepared["send_note"] == "已记录手动投递使用"
+    assert "手动投递简历" in prepared["interview_text"]
+
+
+def _insert_review_item(
+    path: Path,
+    job_id: int,
+    *,
+    batch_id: str,
+    status: str = "success",
+    jd_hard_gaps_json: str | None = None,
+    finished_at: str = "2026-12-25T10:00:00+08:00",
+) -> None:
+    zero_sha = "0" * 64
+    with transaction(path) as cx:
+        job = cx.execute("SELECT current_detail_version_id, current_preparation_id FROM jobs WHERE id=?", (job_id,)).fetchone()
+        fact_id = cx.execute("SELECT id FROM candidate_fact_versions ORDER BY seq DESC LIMIT 1").fetchone()[0]
+        pref_id = cx.execute("SELECT id FROM job_preference_versions ORDER BY seq DESC LIMIT 1").fetchone()[0]
+        policy = cx.execute("SELECT id FROM scoring_policy_versions LIMIT 1").fetchone()
+        if policy is None:
+            cx.execute(
+                "INSERT INTO scoring_policy_versions(id,payload_json,payload_sha256,created_at) VALUES(?,?,?,?)",
+                ("pol-1", "{}", sha256_text("{}"), finished_at),
+            )
+            policy_id = "pol-1"
+        else:
+            policy_id = str(policy[0])
+        cx.execute(
+            "INSERT INTO review_batches(id,mode,selection_snapshot_json,selection_snapshot_sha256,concurrency_limit,status,created_at,finished_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (batch_id, "fake", "[]", sha256_text("[]"), 1, "completed", finished_at, finished_at),
+        )
+        cx.execute(
+            "INSERT INTO review_items("
+            "batch_id,job_id,preparation_id,detail_version_id,fact_version_id,preference_version_id,"
+            "starting_policy_id,completion_policy_id,reviewer_contract_version,input_schema_version,"
+            "output_schema_version,prompt_sha256,validation_version,input_payload_json,input_sha256,"
+            "status,output_sha256,jd_hard_gaps_json,created_at,finished_at"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                batch_id,
+                job_id,
+                job[1],
+                job[0],
+                fact_id,
+                pref_id,
+                policy_id,
+                policy_id,
+                "v1",
+                "v1",
+                "v1",
+                zero_sha,
+                "v1",
+                "{}",
+                sha256_text("{}"),
+                status,
+                zero_sha if status == "success" else None,
+                jd_hard_gaps_json,
+                finished_at,
+                finished_at,
+            ),
+        )
+
+
+def test_jd_hard_gaps_options_and_opt_in_injection(tmp_path: Path):
+    path, jobs = stage5_database(tmp_path, 2)
+    _, resume = _resume(path, jobs[0], "缺口测试简历")
+
+    # Job without review_items returns empty safely
+    opts_none = resume_options(path, jobs[0])
+    assert opts_none["jd_hard_gaps"] == []
+    assert opts_none["has_jd_hard_gaps"] is False
+
+    # Older success review with one gap, newer failed review (ignored), newest success with duplicates & blanks
+    _insert_review_item(
+        path,
+        jobs[0],
+        batch_id="batch-old",
+        status="success",
+        jd_hard_gaps_json=json.dumps(["旧缺口"], ensure_ascii=False),
+        finished_at="2026-12-25T09:00:00+08:00",
+    )
+    _insert_review_item(
+        path,
+        jobs[0],
+        batch_id="batch-new",
+        status="success",
+        jd_hard_gaps_json=json.dumps(["  缺乏 Kubernetes 生产经验  ", "", "缺乏高并发分库分表", "缺乏 Kubernetes 生产经验"], ensure_ascii=False),
+        finished_at="2026-12-25T10:00:00+08:00",
+    )
+    _insert_review_item(
+        path,
+        jobs[0],
+        batch_id="batch-failed",
+        status="failed",
+        jd_hard_gaps_json=json.dumps(["失败批次不应出现"], ensure_ascii=False),
+        finished_at="2026-12-25T11:00:00+08:00",
+    )
+
+    opts = resume_options(path, jobs[0])
+    assert opts["has_jd_hard_gaps"] is True
+    assert opts["jd_hard_gaps"] == ["缺乏 Kubernetes 生产经验", "缺乏高并发分库分表"]
+
+    # Default (include_jd_hard_gaps=False) must NOT inject gaps
+    res_default = prepare_interview(path, TEMPLATES, jobs[0], resume["id"], "simulation", "intensive", 30)
+    assert "JD 硬缺口" not in res_default["interview_text"]
+    assert "缺乏 Kubernetes 生产经验" not in res_default["interview_text"]
+
+    # Opt-in injects into ## 7. 本轮补充背景 and prefixes extra_context cleanly
+    res_opt_in = prepare_interview(
+        path,
+        TEMPLATES,
+        jobs[0],
+        resume["id"],
+        "simulation",
+        "intensive",
+        30,
+        extra_context="深挖 SQLite 事务边界",
+        include_jd_hard_gaps=True,
+    )
+    assert "## 7. 本轮补充背景" in res_opt_in["interview_text"]
+    assert "- 补充关注重点：深挖 SQLite 事务边界" in res_opt_in["interview_text"]
+    assert "- 精筛识别的 JD 硬缺口（供重点考察应对与补救思路）：缺乏 Kubernetes 生产经验；缺乏高并发分库分表" in res_opt_in["interview_text"]
+    assert "失败批次不应出现" not in res_opt_in["interview_text"]
+    assert "旧缺口" not in res_opt_in["interview_text"]
+
+    # Empty list returns has_jd_hard_gaps False
+    _, resume_empty = _resume(path, jobs[1], "空缺口简历")
+    _insert_review_item(
+        path,
+        jobs[1],
+        batch_id="batch-empty",
+        status="success",
+        jd_hard_gaps_json="[]",
+        finished_at="2026-12-25T10:00:00+08:00",
+    )
+    opts_empty = resume_options(path, jobs[1])
+    assert opts_empty["jd_hard_gaps"] == []
+    assert opts_empty["has_jd_hard_gaps"] is False
+    res_empty = prepare_interview(
+        path, TEMPLATES, jobs[1], resume_empty["id"], "simulation", "standard", 15, include_jd_hard_gaps=True,
+    )
+    assert "JD 硬缺口" not in res_empty["interview_text"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("theme_id", ("ink-compact", "modern-slate", "executive-pine"))
+@pytest.mark.parametrize("visual_v2", (True, False))
+def test_new_themes_real_chromium_render_prepare_interview_and_reject_tampering(tmp_path: Path, theme_id: str, visual_v2: bool):
+    from backend.materials.renderer import ResumeRenderer
+
+    root = Path(__file__).resolve().parents[2]
+    renderer = ResumeRenderer(
+        materials_root=tmp_path / "materials",
+        template_path=root / "templates/resume_v1.html",
+        browser=root / "work/environment/browsers/chromium-1243/chrome-win64/chrome.exe",
+        pdfinfo=root / "work/environment/poppler/poppler-26.09.0/Library/bin/pdfinfo.exe",
+        pdftoppm=root / "work/environment/poppler/poppler-26.09.0/Library/bin/pdftoppm.exe",
+        regular_font=root / "work/environment/fonts/NotoSansCJKsc-Regular.otf",
+        bold_font=root / "work/environment/fonts/NotoSansCJKsc-Bold.otf",
+    )
+    path, jobs = stage5_database(tmp_path, 1)
+    repo = MaterialRepository(path)
+    layout = {"font_size_px": 12.2, "line_height": 1.44, "page_margin_mm": 12, "theme_id": theme_id}
+    request = repo.create_request(jobs[0], None, "", layout=layout)
+    with transaction(path) as cx:
+        cx.execute("UPDATE material_requests SET status='running' WHERE id=?", (request["id"],))
+    resume_id = f"rt_{theme_id}_{'v2' if visual_v2 else 'gen'}"
+    bullet_text = "主导核心网关重构，P99 延迟下降 40%"
+    content: dict[str, object] = {
+        "basic_info": [
+            {"id": "bi_name", "label": "姓名", "text": "虚构主题候选人"},
+            {"id": "bi_phone", "label": "手机", "text": "138-0000-0000"},
+        ],
+        "skills": [{"id": "sk_1", "text": "Python / FastAPI / SQLite"}],
+        "work_experiences": [],
+        "projects": [
+            {
+                "id": "p_1",
+                "name": "主题面试验证项目",
+                "role": "负责人",
+                "time": "2025",
+                "content": [{"id": "pc_1", "text": bullet_text}],
+            }
+        ],
+        "education": [],
+        "certificates": [],
+        "presentation": {
+            "pc_1": {
+                "text_sha256": hashlib.sha256(bullet_text.encode()).hexdigest(),
+                "runs": [
+                    {"start": 0, "end": 6, "font": "MicrosoftYaHei-Bold", "color": "#1f4e79"},
+                    {"start": 6, "end": len(bullet_text), "font": "MicrosoftYaHei", "color": "#222222"},
+                ],
+            }
+        },
+    }
+    if visual_v2:
+        content["visual_template"] = "visual-master-v2"
+    artifact = renderer.render(request["id"], resume_id, content, layout)
+    artifact["page_fit"] = {
+        "status": "ok",
+        "target_pages": "auto",
+        "actual_pages": artifact["pdf"]["page_count"],
+        "last_page_fill_ratio": 0.5,
+        "auto_tightened": False,
+        "applied_layout": dict(layout),
+        "message": "ok",
+    }
+    repo.publish_resume(request["id"], content, artifact, None, version_id=resume_id)
+    repo.publish_greeting(request["id"], resume_id, "虚构招呼语", [], "ready", "manual", None)
+    repo.finish(request["id"], 0)
+
+    result = prepare_interview(path, TEMPLATES, jobs[0], resume_id, "simulation", "intensive", 30)
+    assert "虚构主题候选人" in result["interview_text"]
+    assert "主题面试验证项目" in result["interview_text"]
+    assert "主导核心网关重构，P99 延迟下降 40%" in result["interview_text"]
+
+    # Tampering must still fail closed with RESUME_HTML_VISIBILITY_UNSUPPORTED
+    original_html = Path(artifact["html"]["path"]).read_text(encoding="utf-8")
+    tampered = original_html.replace("</body>", '<span style="display:none">偷藏</span></body>')
+    _replace_html(path, resume_id, tampered)
+    with pytest.raises(MaterialIntegrityError, match="RESUME_HTML_VISIBILITY_UNSUPPORTED"):
+        prepare_interview(path, TEMPLATES, jobs[0], resume_id, "simulation", "intensive", 30)

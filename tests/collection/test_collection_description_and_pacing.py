@@ -95,6 +95,7 @@ def test_quota_settings_allow_caps_and_reject_out_of_range_at_creation(tmp_path,
         skip_headhunter=False,
         skip_daily_or_hourly=False,
         skip_inactive_hr=False,
+        filter_irrelevant_titles=False,
     )
     assert defaults == CollectionSettings().model_dump()
     path = "/api/collection/tasks"

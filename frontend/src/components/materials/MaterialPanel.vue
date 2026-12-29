@@ -132,6 +132,7 @@ async function applyLayout(layout: MaterialLayout) {
       font_size_px: layout.font_size_px,
       line_height: layout.line_height,
       page_margin_mm: layout.page_margin_mm,
+      ...(layout.theme_id ? { theme_id: layout.theme_id } : {}),
     })
     await handleMaterialUpdated()
   } catch (e) {

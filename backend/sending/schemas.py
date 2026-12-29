@@ -30,10 +30,11 @@ class ApproveRequest(BaseModel):
         return items
 
 
-FollowupStatus = Literal["pending_contact", "awaiting_reply", "communicating", "interviewable", "rejected", "hidden"]
-FollowupAction = Literal["awaiting_reply", "communicating", "interviewable", "rejected", "hidden", "restore"]
+FollowupStatus = Literal["pending_contact", "awaiting_reply", "communicating", "interviewable", "offer", "rejected", "hidden"]
+FollowupAction = Literal["awaiting_reply", "communicating", "interviewable", "offer", "rejected", "hidden", "restore"]
 
 
 class FollowupRequest(BaseModel):
     status: FollowupAction
     expected_version_seq: int = Field(ge=0, strict=True)
+    resume_version_id: str | None = Field(default=None, min_length=1, max_length=100)

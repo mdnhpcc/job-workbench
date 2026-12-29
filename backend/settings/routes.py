@@ -3,16 +3,22 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Request
-from pydantic import Field
+from pydantic import Field, StrictBool
 
+from backend.collection.adapters import default_registry
 from backend.collection.cities import CityDirectoryRefreshError, refresh_city_directory
 from backend.local_security import ApiProblem
 from backend.profiles.schemas import StrictModel
+from backend.sandbox.manager import (
+    SANDBOX_EXTERNAL_ACTION_BLOCKED_CITIES,
+    SANDBOX_READONLY_SETTING_MESSAGE,
+)
 from backend.settings.connectivity import (
     SendingPolicyStore,
     default_sending_policy,
     evaluate_send_window,
     read_boss_activity_today,
+    read_platform_activity_today,
     test_chrome_cdp,
     test_deepseek_api_key,
 )
@@ -24,8 +30,13 @@ from backend.settings.model_config import (
     is_deepseek_official_url,
     validate_model_base_url,
 )
-from backend.settings.risk_cooldown import RiskCooldownStore
-from backend.settings.workspace_prefs import CompanyBlacklistStore, JobNotesStore
+from backend.settings.risk_cooldown import RiskCooldownStore, normalize_cooldown_platform
+from backend.settings.workspace_prefs import (
+    CompanyBlacklistStore,
+    JobNotesStore,
+    ResumeDefaultsStore,
+    WorkspaceModeStore,
+)
 
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -59,6 +70,27 @@ _MODEL_CONFIG_ERRORS = {
 }
 
 
+def _active_database_path(request: Request):
+    active = getattr(request.app.state, "active_database_path", None)
+    if active is not None:
+        return active
+    runtime_cfg = getattr(request.app.state, "runtime_config", None)
+    return getattr(runtime_cfg, "database_path", None)
+
+
+def _active_runtime_root(request: Request):
+    active = getattr(request.app.state, "active_runtime_root", None)
+    if active is not None:
+        return active
+    runtime_cfg = getattr(request.app.state, "runtime_config", None)
+    return getattr(runtime_cfg, "runtime_root", None)
+
+
+def _guard_sandbox_readonly(request: Request) -> None:
+    if bool(getattr(request.app.state, "sandbox_active", False)):
+        raise ApiProblem("SANDBOX_READONLY_SETTING", SANDBOX_READONLY_SETTING_MESSAGE, 409)
+
+
 def _model_provider_store(request: Request) -> ModelProviderConfigStore:
     store = getattr(request.app.state, "model_provider_store", None)
     if store is None:
@@ -84,6 +116,23 @@ class JobNoteSaveRequest(StrictModel):
     content: str = Field(max_length=2000)
 
 
+class WorkspaceModeSaveRequest(StrictModel):
+    boss_connector_enabled: StrictBool
+
+
+class ResumeDefaultsSaveRequest(StrictModel):
+    theme_id: str = Field(max_length=64)
+    font_size_px: float
+    line_height: float
+    page_margin_mm: int
+
+
+_RESUME_DEFAULTS_ERRORS = {
+    "INVALID_RESUME_THEME": "不支持的简历模板主题，请从列表中重新选择。",
+    "INVALID_RESUME_DEFAULTS": "默认排版参数超出允许范围（字号 11.0–15.0px，行距 1.22–1.65，页边距 8–22mm）。",
+}
+
+
 @router.get("/api-key")
 def status(request: Request):
     try:
@@ -94,15 +143,19 @@ def status(request: Request):
 
 @router.put("/api-key")
 def save(body: KeySaveRequest, request: Request):
+    _guard_sandbox_readonly(request)
     try:
         return request.app.state.key_store.save(body.api_key)
     except KeyStoreFailure as exc:
-        message = "无法建立私有 ACL，凭据未写入。" if exc.code == "KEY_ACL_FAILED" else "凭据保存失败，原值保持不变。"
+        if exc.code == "INVALID_API_KEY":
+            raise ApiProblem("INVALID_API_KEY", "API Key 不能为空白字符，请输入有效的密钥。", 422) from exc
+        message = "无法设置私有访问权限，凭据未写入。" if exc.code == "KEY_ACL_FAILED" else "凭据保存失败，原值保持不变。"
         raise ApiProblem(exc.code, message, 500) from exc
 
 
 @router.delete("/api-key")
 def delete(request: Request):
+    _guard_sandbox_readonly(request)
     try:
         return request.app.state.key_store.delete()
     except KeyStoreFailure as exc:
@@ -111,6 +164,7 @@ def delete(request: Request):
 
 @router.post("/api-key/test")
 def test_api_key(request: Request, body: ApiKeyTestRequest | None = None):
+    _guard_sandbox_readonly(request)
     store = getattr(request.app.state, "model_provider_store", None)
     saved = store.read() if store is not None else None
     raw_base_url = body.base_url if (body is not None and body.base_url and body.base_url.strip()) else None
@@ -153,6 +207,7 @@ def get_model_provider(request: Request):
 
 @router.put("/model-provider")
 def save_model_provider(body: ModelProviderSaveRequest, request: Request):
+    _guard_sandbox_readonly(request)
     store = _model_provider_store(request)
     try:
         return store.save(
@@ -168,6 +223,7 @@ def save_model_provider(body: ModelProviderSaveRequest, request: Request):
 
 @router.post("/model-provider/reset")
 def reset_model_provider(request: Request):
+    _guard_sandbox_readonly(request)
     return _model_provider_store(request).reset()
 
 
@@ -178,6 +234,7 @@ def get_chrome_cdp(request: Request):
 
 @router.put("/chrome-cdp")
 def save_chrome_cdp(body: ChromeCdpSaveRequest, request: Request):
+    _guard_sandbox_readonly(request)
     try:
         return request.app.state.chrome_cdp_store.save(body.cdp_url)
     except ValueError as exc:
@@ -190,6 +247,7 @@ def save_chrome_cdp(body: ChromeCdpSaveRequest, request: Request):
 
 @router.post("/chrome-cdp/test")
 def test_chrome_cdp_route(body: ChromeCdpTestRequest, request: Request):
+    _guard_sandbox_readonly(request)
     target = (
         body.cdp_url
         if (body.cdp_url and body.cdp_url.strip())
@@ -213,18 +271,18 @@ def _risk_cooldown_store(request: Request) -> RiskCooldownStore | None:
     store = getattr(request.app.state, "risk_cooldown_store", None)
     if store is not None:
         return store
-    runtime_cfg = getattr(request.app.state, "runtime_config", None)
-    if runtime_cfg is not None:
-        store = RiskCooldownStore(runtime_cfg.runtime_root)
+    runtime_root = _active_runtime_root(request)
+    if runtime_root is not None:
+        store = RiskCooldownStore(runtime_root)
         request.app.state.risk_cooldown_store = store
         return store
     return None
 
 
-def _read_risk_cooldown_status(request: Request) -> dict[str, Any]:
+def _read_risk_cooldown_status(request: Request, *, platform: str = "boss") -> dict[str, Any]:
     store = _risk_cooldown_store(request)
     if store is not None:
-        return store.status()
+        return store.status(platform=platform)
     return {
         "active": False,
         "remaining_seconds": 0,
@@ -237,10 +295,17 @@ def _read_risk_cooldown_status(request: Request) -> dict[str, Any]:
     }
 
 
+def _resolve_cooldown_platform(platform: str | None) -> str:
+    try:
+        return normalize_cooldown_platform(platform)
+    except ValueError as exc:
+        raise ApiProblem("UNSUPPORTED_PLATFORM", "不支持该平台的活动统计或风控冷却查询。", 422) from exc
+
+
 def _policy_response(request: Request, policy: dict[str, Any]) -> dict[str, Any]:
     window_status = evaluate_send_window(policy)
     activity = read_boss_activity_today(
-        request.app.state.runtime_config.database_path,
+        _active_database_path(request),
         daily_send_limit=policy["daily_send_limit"],
     )
     return {
@@ -252,31 +317,47 @@ def _policy_response(request: Request, policy: dict[str, Any]) -> dict[str, Any]
 
 
 @router.get("/boss-activity/today")
-def boss_activity_today(request: Request):
+def boss_activity_today(request: Request, platform: str = "boss"):
+    resolved = _resolve_cooldown_platform(platform)
     store = _sending_policy_store(request)
-    limit = store.read()["daily_send_limit"] if store is not None else None
-    activity = read_boss_activity_today(request.app.state.runtime_config.database_path, daily_send_limit=limit)
-    activity["risk_cooldown"] = _read_risk_cooldown_status(request)
+    limit = store.read()["daily_send_limit"] if (resolved == "boss" and store is not None) else None
+    activity = read_platform_activity_today(
+        _active_database_path(request),
+        platform=resolved,
+        daily_send_limit=limit,
+    )
+    activity["risk_cooldown"] = _read_risk_cooldown_status(request, platform=resolved)
+    activity["platforms"] = [
+        {
+            "platform": key,
+            "display_name": adapter.display_name,
+            "supports_sending": bool(adapter.capabilities.get("can_send_via_connector")),
+            "cooldown_active": bool(_read_risk_cooldown_status(request, platform=key).get("active")),
+        }
+        for key, adapter in default_registry().all_adapters().items()
+    ]
     return activity
 
 
 @router.get("/risk-cooldown")
-def get_risk_cooldown(request: Request):
-    return _read_risk_cooldown_status(request)
+def get_risk_cooldown(request: Request, platform: str = "boss"):
+    resolved = _resolve_cooldown_platform(platform)
+    return {**_read_risk_cooldown_status(request, platform=resolved), "platform": resolved}
 
 
 @router.post("/risk-cooldown/clear")
-def clear_risk_cooldown(request: Request):
+def clear_risk_cooldown(request: Request, platform: str = "boss"):
+    resolved = _resolve_cooldown_platform(platform)
     store = _risk_cooldown_store(request)
-    cleared = store.clear() if store is not None else _read_risk_cooldown_status(request)
+    cleared = store.clear(platform=resolved) if store is not None else _read_risk_cooldown_status(request, platform=resolved)
     observability = getattr(request.app.state, "observability", None)
     if observability is not None:
         observability.log_safety_audit(
             module="settings",
             event_kind="risk_cooldown_cleared",
-            reason_code="manual_clear",
+            reason_code=f"manual_clear:{resolved}",
         )
-    return cleared
+    return {**cleared, "platform": resolved}
 
 
 @router.get("/sending-policy")
@@ -308,7 +389,9 @@ def reset_sending_policy(request: Request):
 
 
 @router.post("/boss-cities/refresh")
-def refresh_boss_cities() -> dict:
+def refresh_boss_cities(request: Request) -> dict:
+    if bool(getattr(request.app.state, "sandbox_active", False)):
+        raise ApiProblem("SANDBOX_EXTERNAL_ACTION_BLOCKED", SANDBOX_EXTERNAL_ACTION_BLOCKED_CITIES, 409)
     try:
         return {"count": refresh_city_directory()}
     except CityDirectoryRefreshError as exc:
@@ -395,3 +478,79 @@ def delete_job_note(job_id: int, request: Request):
         message = _JOB_NOTE_ERRORS.get(code, "岗位编号无效。")
         raise ApiProblem(code if code in _JOB_NOTE_ERRORS else "INVALID_JOB_ID", message, 422) from exc
     return {"job_id": job_id, "note": None, "removed": removed}
+
+
+def _workspace_mode_store(request: Request) -> WorkspaceModeStore:
+    store = getattr(request.app.state, "workspace_mode_store", None)
+    if store is not None:
+        return store
+    runtime_root = _active_runtime_root(request)
+    if runtime_root is not None:
+        store = WorkspaceModeStore(runtime_root)
+        request.app.state.workspace_mode_store = store
+        return store
+    raise ApiProblem("WORKSPACE_MODE_STORE_UNAVAILABLE", "工作台模式配置存储未初始化。", 500)
+
+
+def _is_chrome_cdp_configured(request: Request) -> bool:
+    cdp_store = getattr(request.app.state, "chrome_cdp_store", None)
+    if cdp_store is None or not hasattr(cdp_store, "read"):
+        return False
+    try:
+        return cdp_store.read().get("source") in {"saved", "env"}
+    except Exception:
+        return False
+
+
+@router.get("/workspace-mode")
+def get_workspace_mode(request: Request):
+    store = _workspace_mode_store(request)
+    db_path = _active_database_path(request)
+    return store.read(db_path=db_path, chrome_cdp_configured=_is_chrome_cdp_configured(request))
+
+
+@router.put("/workspace-mode")
+def save_workspace_mode(body: WorkspaceModeSaveRequest, request: Request):
+    store = _workspace_mode_store(request)
+    try:
+        return store.save(body.boss_connector_enabled)
+    except ValueError as exc:
+        raise ApiProblem("INVALID_WORKSPACE_MODE", "工作台模式开关必须为布尔值。", 422) from exc
+
+
+def _resume_defaults_store(request: Request) -> ResumeDefaultsStore:
+    store = getattr(request.app.state, "resume_defaults_store", None)
+    if store is not None:
+        return store
+    runtime_root = _active_runtime_root(request)
+    if runtime_root is not None:
+        store = ResumeDefaultsStore(runtime_root)
+        request.app.state.resume_defaults_store = store
+        return store
+    raise ApiProblem("RESUME_DEFAULTS_STORE_UNAVAILABLE", "默认简历配置存储未初始化。", 500)
+
+
+@router.get("/resume-defaults")
+def get_resume_defaults(request: Request):
+    return _resume_defaults_store(request).read()
+
+
+@router.put("/resume-defaults")
+def save_resume_defaults(body: ResumeDefaultsSaveRequest, request: Request):
+    store = _resume_defaults_store(request)
+    try:
+        return store.save(
+            theme_id=body.theme_id,
+            font_size_px=body.font_size_px,
+            line_height=body.line_height,
+            page_margin_mm=body.page_margin_mm,
+        )
+    except ValueError as exc:
+        code = str(exc)
+        message = _RESUME_DEFAULTS_ERRORS.get(code, "默认简历配置参数无效。")
+        raise ApiProblem(code if code in _RESUME_DEFAULTS_ERRORS else "INVALID_RESUME_DEFAULTS", message, 422) from exc
+
+
+@router.post("/resume-defaults/reset")
+def reset_resume_defaults(request: Request):
+    return _resume_defaults_store(request).reset()

@@ -8,12 +8,14 @@ from fastapi import APIRouter, Request
 
 from backend.local_security import ApiProblem
 from backend.monitoring.boss_chat_scanner import ChatScanError, ChatScanSafetyStop
+from backend.sandbox.manager import SANDBOX_EXTERNAL_ACTION_BLOCKED_MONITORING
 
 
 router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
 
 _CONFLICT_SCAN_ERRORS = frozenset(
     {
+        "CONNECTOR_DISABLED",
         "DAILY_SCAN_LIMIT_REACHED",
         "EXECUTION_ACTIVE",
         "MONITOR_MODE_DISABLED",
@@ -63,4 +65,6 @@ def get_chat_replies(request: Request):
 
 @router.post("/chat-replies/scan")
 def scan_chat_replies(request: Request):
+    if bool(getattr(request.app.state, "sandbox_active", False)):
+        raise ApiProblem("SANDBOX_EXTERNAL_ACTION_BLOCKED", SANDBOX_EXTERNAL_ACTION_BLOCKED_MONITORING, 409)
     return _call(lambda: _service(request).scan_now(trigger="manual"))

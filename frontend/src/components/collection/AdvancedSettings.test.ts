@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest'
 import { createRenderer, h, nextTick } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import AdvancedSettings from './AdvancedSettings.vue'
 import CollectionView from '../../views/CollectionView.vue'
-import type { CollectionSettings } from '../../types/collection'
+import type { CollectionSettings, SearchSnapshot } from '../../types/collection'
 
 const handles = vi.hoisted(() => ({
   fields: new Map<string, { props: Record<string, unknown>; update: (value: unknown) => void }>(),
@@ -19,6 +21,17 @@ vi.mock('../../api/collection', () => ({
   collectionResults: handles.results,
   collectionResultSummaries: handles.results,
   collectionJobDetail: vi.fn(),
+}))
+vi.mock('../../api/settings', () => ({
+  BOSS_ACTIVITY_EVENT: 'job-workbench:boss-activity-changed',
+  ACTIVITY_PLATFORM_CHANGE_EVENT: 'job-workbench:activity-platform-changed',
+  WORKSPACE_MODE_EVENT: 'job-workbench:workspace-mode-changed',
+  getChromeCdpConfig: vi.fn(async () => null),
+  getRiskCooldown: vi.fn(async () => null),
+  clearRiskCooldown: vi.fn(async () => ({ active: false, remaining_seconds: 0, remaining_minutes: 0, module: '', reason_code: '', triggered_at: '', expires_at: '', message: '' })),
+  getWorkspaceMode: vi.fn(async () => ({ boss_connector_enabled: true, source: 'auto_detected', updated_at: '' })),
+  notifyActivityPlatformChanged: vi.fn(),
+  notifyBossActivityChanged: vi.fn(),
 }))
 vi.mock('./SearchForm.vue', () => ({ default: { render: () => null } }))
 vi.mock('./TaskProgress.vue', () => ({ default: { render: () => null } }))
@@ -137,5 +150,46 @@ it('uses safe defaults for a legacy snapshot and submits the actual switch and i
     expect(legacy.settings).toEqual(legacySettings)
   } finally {
     renderer.render(null, root)
+  }
+})
+
+it('hides filter_irrelevant_titles switch and explanation for all four platforms including 51job', async () => {
+  const baseSearch: SearchSnapshot = {
+    filter_version: 2,
+    keywords: ['Python'],
+    cities: ['广州'],
+    salary_band: null,
+    accepted_types: [],
+    experience: [],
+    education: [],
+    company_size: [],
+    connector_mode: 'chrome',
+    cdp_url: 'http://127.0.0.1:9223',
+  }
+  const baseSettings: CollectionSettings = {
+    max_batches_per_combo: 3,
+    delay_multiplier: 1,
+    daily_list_limit: 20,
+    daily_detail_limit: 120,
+    refresh_existing_jobs: false,
+    refresh_encounter_interval: 5,
+    skip_headhunter: false,
+    skip_daily_or_hourly: false,
+    skip_inactive_hr: false,
+  }
+
+  for (const platform of ['boss', 'liepin', '51job', 'zhilian'] as const) {
+    handles.fields.clear()
+    const html = await renderToString(h(AdvancedSettings, {
+      platform,
+      modelValue: { ...baseSettings },
+      search: { ...baseSearch },
+    }))
+    expect(html).not.toContain('过滤标题不相关岗位')
+    expect(html).not.toContain('51job 搜词容易混入其他行业岗位')
+    expect(handles.fields.has('过滤标题不相关岗位')).toBe(false)
+    if (platform === '51job') {
+      expect(html).not.toContain('跳过长期不活跃岗位')
+    }
   }
 })

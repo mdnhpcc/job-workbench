@@ -3,15 +3,18 @@ import { emptyFacts } from '../../types/candidate'
 import type { MaterialRequest, ResumeVersion } from '../../types/materials'
 import {
   activeLayoutForResume,
+  activeThemeForResume,
   canMoveProjectContent,
   canMoveWorkContent,
   cloneSourceOrder,
   countRemovedOrderItems,
+  DEFAULT_RESUME_THEME_ID,
   dragReorderItem,
   findOriginResumeVersion,
   findPreviousResumeVersion,
   hasSourceOrderChanges,
   LAYOUT_PRESETS,
+  normalizeResumeThemeId,
   remainingFixedProjectCount,
   removeProject,
   removeProjectContentItem,
@@ -20,6 +23,8 @@ import {
   removeWorkExperience,
   removeWorkSubproject,
   reorderSubprojectBlocks,
+  resolveFactProvenance,
+  RESUME_THEMES,
   sameGroup,
   workDisplayBlocks,
 } from './materialPanelModel'
@@ -240,5 +245,163 @@ describe('materialPanelModel layout sync and drag reorder', () => {
     const c2 = mkRv('c2', 'c1')
     const cyclic = [{ resume_versions: [c1, c2] }] as MaterialRequest[]
     expect(findOriginResumeVersion(cyclic, c1)?.id).toBe('c2')
+  })
+
+  it('resolves exact-match, missing-master, and mismatched provenance across project, work subproject, and skill', () => {
+    const facts = sampleWorkFacts()
+    const resume = {
+      id: 'rv-prov',
+      request_id: 'req-prov',
+      parent_version_id: null,
+      content: {
+        template_flow: 'general-v1',
+        projects: [
+          {
+            id: 'p',
+            content: [
+              { id: 'a', text: '职责1' },
+              { id: 'b', text: '被改写后的职责2' },
+              { id: 'ghost-p', text: '幽灵条目' },
+            ],
+          },
+        ],
+        work_experiences: [
+          {
+            id: 'w1',
+            content: [
+              { id: 'ov', text: '整体负责' },
+              { id: 'a1', text: '甲一' },
+            ],
+          },
+        ],
+        skills: [
+          { id: 's1', text: 'Python' },
+        ],
+      },
+      artifact: {} as ResumeVersion['artifact'],
+      created_at: '',
+    } satisfies ResumeVersion
+
+    expect(resolveFactProvenance(facts, resume, 'a')).toEqual({
+      factId: 'a',
+      foundInMaster: true,
+      sectionLabel: '项目经历',
+      parentTitle: '独立项目',
+      masterText: '职责1',
+      resumeText: '职责1',
+      exactMatch: true,
+    })
+
+    expect(resolveFactProvenance(facts, resume, 'b')).toEqual({
+      factId: 'b',
+      foundInMaster: true,
+      sectionLabel: '项目经历',
+      parentTitle: '独立项目',
+      masterText: '职责2',
+      resumeText: '被改写后的职责2',
+      exactMatch: false,
+    })
+
+    expect(resolveFactProvenance(facts, resume, 'ov')).toEqual({
+      factId: 'ov',
+      foundInMaster: true,
+      sectionLabel: '工作经历',
+      parentTitle: '星辰研究院 · 后端工程师',
+      masterText: '整体负责',
+      resumeText: '整体负责',
+      exactMatch: true,
+    })
+
+    expect(resolveFactProvenance(facts, resume, 'a1')).toEqual({
+      factId: 'a1',
+      foundInMaster: true,
+      sectionLabel: '工作经历',
+      parentTitle: '星辰研究院 · 后端工程师 / 子项目甲',
+      masterText: '甲一',
+      resumeText: '甲一',
+      exactMatch: true,
+    })
+
+    expect(resolveFactProvenance(facts, resume, 's1')).toEqual({
+      factId: 's1',
+      foundInMaster: true,
+      sectionLabel: '专业技能',
+      parentTitle: '专业技能',
+      masterText: 'Python',
+      resumeText: 'Python',
+      exactMatch: true,
+    })
+
+    expect(resolveFactProvenance(facts, resume, 'ghost-p')).toEqual({
+      factId: 'ghost-p',
+      foundInMaster: false,
+      sectionLabel: '未知模块',
+      parentTitle: '',
+      masterText: '',
+      resumeText: '幽灵条目',
+      exactMatch: false,
+    })
+  })
+
+  it('exposes 4 offline resume themes and resolves active theme with applied_layout priority', () => {
+    expect(DEFAULT_RESUME_THEME_ID).toBe('classic-blue')
+    expect(RESUME_THEMES.map(theme => theme.id)).toEqual([
+      'classic-blue',
+      'ink-compact',
+      'modern-slate',
+      'executive-pine',
+    ])
+    for (const preset of LAYOUT_PRESETS) {
+      expect(Object.keys(preset.layout).sort()).toEqual(['font_size_px', 'line_height', 'page_margin_mm'])
+    }
+    expect(normalizeResumeThemeId(undefined)).toBe('classic-blue')
+    expect(normalizeResumeThemeId('')).toBe('classic-blue')
+    expect(normalizeResumeThemeId('bad-theme')).toBe('classic-blue')
+    expect(normalizeResumeThemeId('executive-pine')).toBe('executive-pine')
+
+    const withApplied = {
+      id: 'rv-t',
+      request_id: 'req-t',
+      parent_version_id: null,
+      content: {},
+      artifact: {
+        html: { bytes: 1, sha256: 'a' },
+        pdf: { bytes: 1, sha256: 'b', page_count: 1, a4_points: [595, 842] },
+        pages: [],
+        page_fit: {
+          status: 'ok',
+          target_pages: 'auto',
+          actual_pages: 1,
+          last_page_fill_ratio: 0.5,
+          auto_tightened: false,
+          applied_layout: { font_size_px: 12.0, line_height: 1.42, page_margin_mm: 11, theme_id: 'ink-compact' },
+          message: 'ok',
+        },
+      },
+      created_at: '',
+    } satisfies ResumeVersion
+    const reqWithOtherTheme = { layout: { theme_id: 'modern-slate' } } as MaterialRequest
+    expect(activeThemeForResume(withApplied, reqWithOtherTheme)).toBe('ink-compact')
+    expect(activeThemeForResume(null, reqWithOtherTheme)).toBe('modern-slate')
+    expect(activeThemeForResume(null, null)).toBe('classic-blue')
+
+    // activeLayoutForResume preserves valid theme_id when falling back to material.layout
+    const reqWithThemeLayout = {
+      layout: { font_size_px: 12.4, line_height: 1.46, page_margin_mm: 12, theme_id: 'modern-slate' },
+    } as MaterialRequest
+    expect(activeLayoutForResume(null, reqWithThemeLayout)).toEqual({
+      font_size_px: 12.4,
+      line_height: 1.46,
+      page_margin_mm: 12,
+      theme_id: 'modern-slate',
+    })
+    const reqWithInvalidTheme = {
+      layout: { font_size_px: 12.4, line_height: 1.46, page_margin_mm: 12, theme_id: 'evil-theme' as any },
+    } as MaterialRequest
+    expect(activeLayoutForResume(null, reqWithInvalidTheme)).toEqual({
+      font_size_px: 12.4,
+      line_height: 1.46,
+      page_margin_mm: 12,
+    })
   })
 })

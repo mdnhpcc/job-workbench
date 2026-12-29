@@ -77,6 +77,8 @@ vi.mock('../api/settings', () => ({
   getCompanyBlacklist: apiMocks.getCompanyBlacklist,
   removeCompanyBlacklist: apiMocks.removeCompanyBlacklist,
   getSendingPolicy: apiMocks.getSendingPolicy,
+  getWorkspaceMode: vi.fn(async () => ({ boss_connector_enabled: true, source: 'auto_detected', updated_at: '' })),
+  WORKSPACE_MODE_EVENT: 'job-workbench:workspace-mode-changed',
   notifyBossActivityChanged: vi.fn(),
   saveJobNote: apiMocks.saveJobNote,
 }))
@@ -397,6 +399,7 @@ function makeCounts(): Record<BoardStatus, number> {
     awaiting_reply: 1,
     communicating: 0,
     interviewable: 0,
+    offer: 0,
     rejected: 0,
     hidden: 0,
     early_exit: 0,
@@ -540,7 +543,7 @@ describe('Stage 5B-1 Frontend Refactor, UX Enhancements, and Optimistic Rollback
         expect(apiMocks.elMessageError).toHaveBeenCalledWith('状态更新接口异常')
       })
       expect(collectText(root)).toContain('Python 后端工程师')
-      expect(collectText(root)).toContain('共 2 个')
+      expect(collectText(root)).toContain('门槛 75 · 共 2 岗')
 
       // 2) Optimistic blacklist -> reject -> rollback
       await openMoreMenu()
@@ -551,7 +554,7 @@ describe('Stage 5B-1 Frontend Refactor, UX Enhancements, and Optimistic Rollback
         expect(apiMocks.elMessageError).toHaveBeenCalledWith('黑名单接口异常')
       })
       expect(collectText(root)).toContain('星辰智联科技有限公司')
-      expect(collectText(root)).toContain('共 2 个')
+      expect(collectText(root)).toContain('门槛 75 · 共 2 岗')
 
       // 3) Optimistic note edit -> reject -> rollback and keep dialog open with error
       await openMoreMenu()
@@ -635,7 +638,7 @@ describe('Stage 5B-1 Frontend Refactor, UX Enhancements, and Optimistic Rollback
     const { root, unmount } = mount(h(comp))
     try {
       await vi.waitFor(() => {
-        expect(collectText(root)).toContain('当前模型匹配分门槛：75 分 · 共 1 个')
+        expect(collectText(root)).toContain('门槛 75 · 共 1 岗')
       })
       const renderedText = collectText(root)
       expect(renderedText).toContain('当前模型匹配分 70 低于门槛 75')

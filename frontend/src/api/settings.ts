@@ -1,4 +1,5 @@
 import { api } from './client'
+import type { ResumeThemeId } from '../types/materials'
 
 export interface KeyStatus {
   configured: boolean
@@ -49,6 +50,8 @@ export interface ChromeCdpConfig {
   default_cdp_url: string
   port: number
   launch_command: string
+  os_family?: 'windows' | 'darwin' | 'linux'
+  shell_label?: string
 }
 
 export interface ChromeCdpTestResult {
@@ -64,6 +67,7 @@ export interface ChromeCdpTestResult {
 export type ActivityLevel = 'normal' | 'warning' | 'danger'
 
 export interface RiskCooldownStatus {
+  platform?: string
   active: boolean
   remaining_seconds: number
   remaining_minutes: number
@@ -74,7 +78,18 @@ export interface RiskCooldownStatus {
   message: string
 }
 
+export interface ActivityPlatformSummary {
+  platform: string
+  display_name: string
+  supports_sending: boolean
+  cooldown_active: boolean
+}
+
 export interface BossDailyActivity {
+  platform?: string
+  display_name?: string
+  supports_sending?: boolean
+  platforms?: ActivityPlatformSummary[]
   date: string
   list_used: number
   list_limit: number
@@ -160,11 +175,57 @@ export interface JobNoteDeleteResponse {
   removed: boolean
 }
 
+export type WorkspaceModeSource = 'explicit' | 'auto_detected' | 'default_pure'
+
+export interface WorkspaceModeState {
+  boss_connector_enabled: boolean
+  source: WorkspaceModeSource
+  updated_at: string
+}
+
+export interface ResumeDefaultsConfig {
+  theme_id: ResumeThemeId
+  font_size_px: number
+  line_height: number
+  page_margin_mm: number
+  source: 'default' | 'saved'
+  updated_at: string
+}
+
+export interface ResumeDefaultsSavePayload {
+  theme_id: ResumeThemeId
+  font_size_px: number
+  line_height: number
+  page_margin_mm: number
+}
+
 export const BOSS_ACTIVITY_EVENT = 'job-workbench:boss-activity-changed'
+export const ACTIVITY_PLATFORM_CHANGE_EVENT = 'job-workbench:activity-platform-changed'
+export const WORKSPACE_MODE_EVENT = 'job-workbench:workspace-mode-changed'
 
 export function notifyBossActivityChanged(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(BOSS_ACTIVITY_EVENT))
+  }
+}
+
+export function notifyActivityPlatformChanged(platform: string): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent(ACTIVITY_PLATFORM_CHANGE_EVENT, {
+        detail: { platform },
+      }),
+    )
+  }
+}
+
+export function notifyWorkspaceModeChanged(enabled?: boolean): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent(WORKSPACE_MODE_EVENT, {
+        detail: { boss_connector_enabled: enabled },
+      }),
+    )
   }
 }
 
@@ -206,14 +267,19 @@ export const testChromeCdp = (cdp_url?: string) =>
     body: JSON.stringify(cdp_url && cdp_url.trim() ? { cdp_url } : {}),
   })
 
-export const getBossDailyActivity = () =>
-  api<BossDailyActivity>('/api/settings/boss-activity/today')
+function platformQuery(platform: string): string {
+  const clean = (platform || 'boss').trim().toLowerCase()
+  return !clean || clean === 'boss' ? '' : `?platform=${encodeURIComponent(clean)}`
+}
 
-export const getRiskCooldown = () =>
-  api<RiskCooldownStatus>('/api/settings/risk-cooldown')
+export const getBossDailyActivity = (platform = 'boss') =>
+  api<BossDailyActivity>(`/api/settings/boss-activity/today${platformQuery(platform)}`)
 
-export const clearRiskCooldown = () =>
-  api<RiskCooldownStatus>('/api/settings/risk-cooldown/clear', {
+export const getRiskCooldown = (platform = 'boss') =>
+  api<RiskCooldownStatus>(`/api/settings/risk-cooldown${platformQuery(platform)}`)
+
+export const clearRiskCooldown = (platform = 'boss') =>
+  api<RiskCooldownStatus>(`/api/settings/risk-cooldown/clear${platformQuery(platform)}`, {
     method: 'POST',
     body: '{}',
   })
@@ -278,5 +344,29 @@ export const saveJobNote = (jobId: number, content: string) =>
 export const deleteJobNote = (jobId: number) =>
   api<JobNoteDeleteResponse>(`/api/settings/job-notes/${jobId}`, {
     method: 'DELETE',
+    body: '{}',
+  })
+
+export const getWorkspaceMode = () =>
+  api<WorkspaceModeState>('/api/settings/workspace-mode')
+
+export const saveWorkspaceMode = (boss_connector_enabled: boolean) =>
+  api<WorkspaceModeState>('/api/settings/workspace-mode', {
+    method: 'PUT',
+    body: JSON.stringify({ boss_connector_enabled }),
+  })
+
+export const getResumeDefaults = () =>
+  api<ResumeDefaultsConfig>('/api/settings/resume-defaults')
+
+export const saveResumeDefaults = (payload: ResumeDefaultsSavePayload) =>
+  api<ResumeDefaultsConfig>('/api/settings/resume-defaults', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+
+export const resetResumeDefaults = () =>
+  api<ResumeDefaultsConfig>('/api/settings/resume-defaults/reset', {
+    method: 'POST',
     body: '{}',
   })

@@ -35,7 +35,7 @@ const CollapseWrapper = defineComponent({
   },
 })
 
-const props = defineProps<{ jobId: number; embedded?: boolean }>()
+const props = defineProps<{ jobId: number; embedded?: boolean; open?: boolean; refreshKey?: number }>()
 
 const options = ref<InterviewOptions | null>(null)
 const resumeId = ref('')
@@ -45,6 +45,8 @@ const followup = ref<InterviewFollowup>('intensive')
 const duration = ref<InterviewDuration>(30)
 const extraContext = ref('')
 const includeJobNote = ref(false)
+const includeJdHardGaps = ref(false)
+const includePastExposedGaps = ref(false)
 const result = ref<InterviewResult | null>(null)
 const previewExpanded = ref<string[]>([])
 const error = ref('')
@@ -62,6 +64,20 @@ const debriefCharCount = computed(
 const canSelectResume = computed(() =>
   Boolean(options.value?.resumes.length || options.value?.facts_fallback_available),
 )
+const jdHardGapPreview = computed(() => {
+  const gaps = options.value?.jd_hard_gaps ?? []
+  if (!gaps.length) return ''
+  const joined = gaps.join('；')
+  const truncated = joined.length > 100 ? `${joined.slice(0, 100)}…` : joined
+  return `（共 ${gaps.length} 项：${truncated}）`
+})
+const pastExposedGapPreview = computed(() => {
+  const gaps = options.value?.past_exposed_gaps ?? []
+  if (!gaps.length) return ''
+  const joined = gaps.join('；')
+  const truncated = joined.length > 100 ? `${joined.slice(0, 100)}…` : joined
+  return `（${truncated}）`
+})
 const isFactsMasterSelected = computed(() =>
   Boolean(options.value?.facts_fallback_available && resumeId.value === factsFallbackId.value),
 )
@@ -70,14 +86,19 @@ const selectedResumeSendNote = computed(() => {
   if (isFactsMasterSelected.value) {
     return '当前使用候选人真实事实母版（未经过定制简历筛选与排版）。'
   }
-  return options.value?.resumes.find(item => item.resume_version_id === resumeId.value)?.send_note ?? ''
+  const matched = options.value?.resumes.find(item => item.resume_version_id === resumeId.value)
+  if (!matched) return ''
+  if (matched.send_note) return matched.send_note
+  if (matched.has_manual_apply_record) return '已标记手动投递（绑定此定制简历版本）'
+  return ''
 })
 
 function formatResumeOptionLabel(item: InterviewResumeOption, index: number): string {
   const total = options.value?.resumes.length ?? 0
   const versionTag = index === 0 ? '定制简历（最新）' : `历史定制简历 #${Math.max(1, total - index)}`
   const timeText = formatDateTime(item.created_at)
-  return [versionTag, timeText, item.send_note].filter(Boolean).join(' · ')
+  const noteText = item.send_note || (item.has_manual_apply_record ? '已标记手动投递' : '')
+  return [versionTag, timeText, noteText].filter(Boolean).join(' · ')
 }
 
 function invalidate() {
@@ -105,6 +126,14 @@ async function load() {
     if (!value.has_job_note) {
       includeJobNote.value = false
     }
+    if (!value.has_jd_hard_gaps || !value.jd_hard_gaps?.length) {
+      includeJdHardGaps.value = false
+    }
+    if (!value.has_past_exposed_gaps || !value.past_exposed_gaps?.length) {
+      includePastExposedGaps.value = false
+    } else {
+      includePastExposedGaps.value = true
+    }
   } catch (value) {
     if (mine === generation) {
       error.value = resolveMaterialApiError(value, '简历版本读取失败')
@@ -126,6 +155,8 @@ async function prepare() {
       duration_minutes: duration.value,
       extra_context: extraContext.value,
       include_job_note: includeJobNote.value,
+      include_jd_hard_gaps: includeJdHardGaps.value,
+      include_past_exposed_gaps: includePastExposedGaps.value,
     })
     if (mine === generation) {
       result.value = value
@@ -162,16 +193,30 @@ watch(
   () => {
     extraContext.value = ''
     includeJobNote.value = false
+    includeJdHardGaps.value = false
+    includePastExposedGaps.value = false
     load()
   },
   { flush: 'sync' },
 )
 watch(
-  [resumeId, round, mode, followup, duration, extraContext, includeJobNote],
+  [resumeId, round, mode, followup, duration, extraContext, includeJobNote, includeJdHardGaps, includePastExposedGaps],
   invalidate,
   { flush: 'sync' },
 )
-onMounted(load)
+watch(
+  [() => props.open, () => props.refreshKey],
+  ([open, key], [wasOpen, prevKey]) => {
+    if ((open === true && wasOpen !== true) || (key !== prevKey && props.open !== false)) {
+      load()
+    }
+  },
+)
+onMounted(() => {
+  if (props.open !== false) {
+    load()
+  }
+})
 </script>
 <template>
   <CollapseWrapper :embedded="embedded" title="模拟面试准备">
@@ -185,7 +230,7 @@ onMounted(load)
         v-if="options?.job_availability && options.job_availability !== 'active'"
         type="info"
         :closable="false"
-        title="该岗位当前已暂停或关闭，因处于沟通中/可面试状态，仍支持准备模拟面试。"
+        title="该岗位当前已暂停或关闭，因处于沟通中/可面试/已拿 Offer 状态，仍支持准备模拟面试。"
       />
       <el-alert v-if="error" type="error" :closable="false" :title="error" />
       <div class="panel-actions">
@@ -266,6 +311,16 @@ onMounted(load)
         <span v-if="options.job_note_preview" class="job-note-preview">
           （{{ options.job_note_preview }}）
         </span>
+      </div>
+      <div v-if="options?.has_jd_hard_gaps && options.jd_hard_gaps?.length" class="job-note-row">
+        <el-checkbox v-model="includeJdHardGaps">附带精筛识别的 JD 硬缺口</el-checkbox>
+        <span class="job-note-preview">{{ jdHardGapPreview }}</span>
+      </div>
+      <div v-if="options?.has_past_exposed_gaps && options.past_exposed_gaps?.length" class="job-note-row">
+        <el-checkbox v-model="includePastExposedGaps">
+          附带过往面试暴露短板（共 {{ options.past_exposed_gaps.length }} 项）
+        </el-checkbox>
+        <span class="job-note-preview">{{ pastExposedGapPreview }}</span>
       </div>
       <div>
         <el-button type="primary" :disabled="!resumeId" :loading="busy" @click="prepare">

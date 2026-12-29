@@ -5,6 +5,8 @@ from typing import Literal
 from fastapi import APIRouter, Query, Request
 
 from backend.local_security import ApiProblem
+from backend.materials.interview_records import interview_counts_for_jobs
+from backend.platforms import validate_platform
 from backend.reviews.repository import (
     ActiveReviewBatch,
     NoExecutableReviewItems,
@@ -158,6 +160,7 @@ def item_detail(item_id: int, request: Request) -> dict:
                 result["review"] = {
                     "decision_type": "full",
                     **{key: review[key] for key in ("role_summary", "scores", "base_score", "primary_reason", "benefits")},
+                    "jd_hard_gaps": list(review.get("jd_hard_gaps") or []),
                     "bottom_line_checks": [
                         {"rule": bottom_rules.get(item["id"], "历史底线条款（未提供正文）"), "status": item["status"], "basis": item["basis"]}
                         for item in review.get("bottom_line_checks", [])
@@ -194,10 +197,38 @@ def board(
     search: str = Query(default="", max_length=160),
     sort: str = Query(default="score", pattern="^(score|base_score|recent|status_updated)$"),
     status: FollowupStatus | Literal["early_exit"] = Query(default="pending_contact"),
+    platform: str = Query(default="", max_length=32),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=50),
 ) -> dict:
-    return service(request).repository.board(search=search, sort=sort, page=page, page_size=page_size, status=status)
+    raw_platform = platform.strip().lower()
+    if raw_platform in {"", "all"}:
+        normalized_platform = ""
+    else:
+        try:
+            normalized_platform = validate_platform(raw_platform)
+        except ValueError as exc:
+            raise ApiProblem("INVALID_PLATFORM", "来源平台不受支持。", 422) from exc
+    result = service(request).repository.board(
+        search=search,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+        status=status,
+        platform=normalized_platform,
+    )
+    items = result.get("items") or []
+    db_path = getattr(service(request).repository, "path", None)
+    if items:
+        counts = (
+            interview_counts_for_jobs(db_path, [int(item["job_id"]) for item in items if "job_id" in item])
+            if db_path is not None
+            else {}
+        )
+        for item in items:
+            if "job_id" in item:
+                item["interview_record_count"] = counts.get(int(item["job_id"]), 0)
+    return result
 
 
 @router.get("/policy")

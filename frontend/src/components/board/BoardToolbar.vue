@@ -4,14 +4,16 @@ import { ElAlert, ElButton, ElCard, ElInput, ElOption, ElSelect } from 'element-
 import type { BoardStatus, FollowupBoard } from '../../api/reviews'
 import type { SendingPolicyResponse } from '../../api/settings'
 import type { MaterialRequestKind } from '../../types/materials'
-import { BOARD_STATUS_LABELS } from './boardHelpers'
+import { BOARD_PLATFORM_OPTIONS, BOARD_STATUS_LABELS } from './boardHelpers'
 import { clampTopN, MAX_TOP_N, MIN_TOP_N, type TopNActionKind } from './boardTopN'
+import { openManualPasteDialog } from '../../utils/manualPasteEvents'
 
 const boardStatusKeys = Object.keys(BOARD_STATUS_LABELS) as BoardStatus[]
 
-defineProps<{
+withDefaults(defineProps<{
   status: BoardStatus
   search: string
+  platform?: string
   sort: string
   statusCounts: Record<BoardStatus, number> | null
   data: FollowupBoard | null
@@ -33,11 +35,16 @@ defineProps<{
   safetyAlert: string
   scanNotice: { type: 'success' | 'warning' | 'error'; title: string } | null
   batchMessage: string
-}>()
+  bossConnectorEnabled?: boolean
+}>(), {
+  platform: '',
+  bossConnectorEnabled: true,
+})
 
 const emit = defineEmits<{
   'update:status': [value: BoardStatus]
   'update:search': [value: string]
+  'update:platform': [value: string]
   'update:sort': [value: string]
   change: []
   batch: [requestKind: MaterialRequestKind]
@@ -55,6 +62,11 @@ function onStatusChange(value: BoardStatus) {
 
 function onSearchInput(value: string) {
   emit('update:search', value)
+  emit('change')
+}
+
+function onPlatformChange(value: string) {
+  emit('update:platform', value)
   emit('change')
 }
 
@@ -82,13 +94,15 @@ function onTopNChange(event: Event) {
 </script>
 
 <template>
-  <el-alert v-if="sendMode === 'disabled'" type="warning" :closable="false" :title="sendModeMessage" />
+  <template v-if="bossConnectorEnabled">
+    <el-alert v-if="sendMode === 'disabled'" type="warning" :closable="false" :title="sendModeMessage" />
+  </template>
   <el-alert v-if="error" type="error" :closable="false" :title="error" />
   <el-alert v-if="safetyAlert" type="error" :closable="false" :title="safetyAlert" />
   <el-alert v-if="scanNotice" :type="scanNotice.type" :closable="false" :title="scanNotice.title" />
   <el-alert v-if="batchMessage" type="success" :closable="false" :title="batchMessage" />
   <el-card shadow="never" class="toolbar-card">
-    <div class="filters">
+    <div class="toolbar-filter-row">
       <el-select
         :model-value="status"
         aria-label="看板状态"
@@ -104,13 +118,29 @@ function onTopNChange(event: Event) {
       </el-select>
       <el-input
         :model-value="search"
+        class="search-input"
         clearable
         placeholder="岗位编号／公司／标题"
         @update:model-value="onSearchInput"
       />
       <el-select
+        :model-value="platform"
+        aria-label="来源平台"
+        class="platform-select"
+        placeholder="全部平台"
+        @update:model-value="onPlatformChange"
+      >
+        <el-option
+          v-for="opt in BOARD_PLATFORM_OPTIONS"
+          :key="opt.value || 'all'"
+          :label="opt.label"
+          :value="opt.value"
+        />
+      </el-select>
+      <el-select
         :model-value="sort"
         aria-label="排序方式"
+        class="sort-select"
         @update:model-value="onSortChange"
       >
         <el-option label="总分降序" value="score" />
@@ -118,9 +148,18 @@ function onTopNChange(event: Event) {
         <el-option label="最近精筛" value="recent" />
         <el-option label="状态更新时间" value="status_updated" />
       </el-select>
-      <span v-if="data" class="tabular-nums">当前模型匹配分门槛：{{ data.policy.threshold }} 分 · 共 {{ data.total }} 个</span>
-      <template v-if="status === 'pending_contact'">
+      <span v-if="data" class="toolbar-stat tabular-nums">门槛 {{ data.policy.threshold }} · 共 {{ data.total }} 岗</span>
+      <el-button type="primary" plain @click="openManualPasteDialog()">
+        粘贴岗位 JD
+      </el-button>
+    </div>
+    <div
+      v-if="status === 'pending_contact' || bossConnectorEnabled"
+      class="toolbar-action-row"
+    >
+      <div v-if="status === 'pending_contact'" class="batch-action-group">
         <el-button
+          size="small"
           :disabled="!selectedCount || materialMode === 'disabled'"
           :loading="batching"
           @click="emit('batch', 'greeting')"
@@ -128,6 +167,7 @@ function onTopNChange(event: Event) {
           批量生成招呼语（{{ selectedCount }}）
         </el-button>
         <el-button
+          size="small"
           :disabled="!selectedCount || materialMode === 'disabled'"
           :loading="batching"
           @click="emit('batch', 'resume')"
@@ -135,15 +175,17 @@ function onTopNChange(event: Event) {
           批量生成定制简历（{{ selectedCount }}）
         </el-button>
         <el-button
+          size="small"
           :disabled="!selectedCount || materialMode === 'disabled'"
           :loading="batching"
           @click="emit('batch', 'both')"
         >
           一键批量定制（{{ selectedCount }}）
         </el-button>
-      </template>
-      <div v-if="status !== 'early_exit'" class="send-action-group">
+      </div>
+      <div v-if="bossConnectorEnabled && status !== 'early_exit'" class="send-action-group">
         <el-button
+          size="small"
           type="primary"
           :disabled="sendMode === 'disabled' || !approvedCount"
           :loading="sendBusy"
@@ -160,8 +202,9 @@ function onTopNChange(event: Event) {
           <RouterLink to="/settings?tab=safety" class="policy-adjust-link">调整策略</RouterLink>
         </div>
       </div>
-      <div class="monitor-action-group">
+      <div v-if="bossConnectorEnabled" class="monitor-action-group">
         <el-button
+          size="small"
           :disabled="sendMode === 'disabled'"
           :loading="scanningReplies"
           @click="emit('refresh-replies')"
@@ -199,6 +242,7 @@ function onTopNChange(event: Event) {
         批量定制前 {{ topN }} 岗招呼语
       </el-button>
       <el-button
+        v-if="bossConnectorEnabled"
         type="primary"
         plain
         :disabled="sendMode === 'disabled' || anyBatchRunning || topNPreparing !== null"
@@ -207,54 +251,91 @@ function onTopNChange(event: Event) {
       >
         批量发送前 {{ topN }} 岗招呼语
       </el-button>
-      <span class="topn-bar-hint">两项动作独立执行，均先弹窗确认；批量发送仅发纯文字</span>
+      <span class="topn-bar-hint">
+        {{ bossConnectorEnabled ? '两项动作独立执行，均先弹窗确认；批量发送仅发纯文字' : '批量定制将先弹窗确认，完成后可一键复制招呼语人工投递' }}
+      </span>
     </div>
   </el-card>
 </template>
 
 <style scoped>
 .toolbar-card {
-  padding: 20px 22px;
+  padding: 14px 18px;
   background: #ffffff;
   border: 1px solid #e6ebf2;
   border-radius: 12px;
   box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
 }
 
-.filters {
+.toolbar-card :deep(.el-card__body) {
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.toolbar-filter-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
-.filters .el-input {
-  max-width: 380px;
+.toolbar-filter-row .status-select {
+  width: 195px;
 }
 
-.filters .el-select {
-  width: 170px;
+.toolbar-filter-row .search-input {
+  flex: 1;
+  min-width: 180px;
+  max-width: 280px;
 }
 
-.filters .status-select {
-  width: 215px;
+.toolbar-filter-row .platform-select {
+  width: 132px;
 }
 
+.toolbar-filter-row .sort-select {
+  width: 142px;
+}
+
+.toolbar-stat {
+  font-size: 12px;
+  color: #475569;
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.toolbar-action-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.batch-action-group,
 .send-action-group,
 .monitor-action-group {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
+}
+
+.batch-action-group :deep(.el-button + .el-button),
+.send-action-group :deep(.el-button + .el-button),
+.monitor-action-group :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .send-window-strip {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
+  gap: 6px;
+  padding: 3px 9px;
   font-size: 12px;
+  line-height: 1.4;
   color: #1e40af;
   background: #eff6ff;
   border: 1px solid #bfdbfe;
@@ -270,9 +351,10 @@ function onTopNChange(event: Event) {
 .monitor-status-strip {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
+  gap: 6px;
+  padding: 3px 9px;
   font-size: 12px;
+  line-height: 1.4;
   color: #1e40af;
   background: #f4f8ff;
   border: 1px solid #dbe7fb;
@@ -293,9 +375,8 @@ function onTopNChange(event: Event) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 14px;
-  padding-top: 14px;
+  gap: 8px;
+  padding-top: 8px;
   border-top: 1px dashed #e2e8f0;
 }
 

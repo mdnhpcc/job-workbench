@@ -4,6 +4,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from backend.local_security import ApiProblem
+from backend.sandbox.manager import SANDBOX_EXTERNAL_ACTION_BLOCKED_SENDING
 from backend.sending.repository import SendConflict, SendIntegrityError
 from backend.sending.schemas import ApproveRequest, FollowupRequest
 from backend.sending.service import SendExecutionActive, SendPolicyBlocked
@@ -31,8 +32,11 @@ _CONFLICT_MESSAGES: dict[str, str] = {
     "VERSION_PAIR_NOT_READY": "当前版本的简历或招呼语尚未就绪，请等待材料生成完成后再发送。",
     "APPROVAL_INPUT_INVALID": "审核提交内容与当前版本不一致，请刷新后重新核对。",
     "APPROVAL_INPUT_DRIFT": "审核提交内容与当前版本不一致，请刷新后重新核对。",
+    "PLATFORM_SEND_UNSUPPORTED": "当前岗位暂不支持通过连接器发送（非 BOSS 平台、手动占位岗位或缺少有效原帖链接），请复制招呼语后前往原平台人工投递。",
     "FOLLOWUP_VERSION_CONFLICT": "跟进状态已变更或不允许该流转，请刷新页面后重试。",
     "FOLLOWUP_TRANSITION_INVALID": "跟进状态已变更或不允许该流转，请刷新页面后重试。",
+    "RESUME_BINDING_NOT_ALLOWED_FOR_STATUS": "仅在更新为「已投递待回复」「沟通中」或「可面试」时，才允许绑定已投递简历版本。",
+    "RESUME_VERSION_INVALID_FOR_JOB": "所选简历版本不存在、不属于当前岗位或产物已被清理，请刷新后重试。",
 }
 _DEFAULT_CONFLICT_MESSAGE = "当前状态无法执行此操作，请刷新后核对。"
 
@@ -57,15 +61,24 @@ def config(request: Request):
 
 
 def _require_sender(request: Request):
-    if request.app.state.adapter_mode=="disabled":raise ApiProblem("SEND_MODE_DISABLED","发送适配器已禁用。",409)
-    resolver = getattr(request.app.state, "effective_boss_cdp_url", None)
-    cdp_url = resolver() if callable(resolver) else request.app.state.runtime_config.boss_cdp_url
-    if request.app.state.adapter_mode=="production" and not cdp_url:
-        raise ApiProblem("CDP_URL_REQUIRED","请先配置本地 Chrome CDP 地址。",409)
+    if request.app.state.adapter_mode == "disabled":
+        raise ApiProblem("SEND_MODE_DISABLED", "发送适配器已禁用。", 409)
+    if request.app.state.adapter_mode == "production":
+        resolver = getattr(request.app.state, "effective_boss_cdp_url", None)
+        runtime_config = getattr(request.app.state, "runtime_config", None)
+        cdp_url = resolver() if callable(resolver) else (getattr(runtime_config, "boss_cdp_url", "") if runtime_config is not None else "")
+        if not cdp_url:
+            raise ApiProblem("CDP_URL_REQUIRED", "请先配置本地 Chrome CDP 地址。", 409)
+
+
+def _guard_sandbox_sending(request: Request) -> None:
+    if bool(getattr(request.app.state, "sandbox_active", False)):
+        raise ApiProblem("SANDBOX_EXTERNAL_ACTION_BLOCKED", SANDBOX_EXTERNAL_ACTION_BLOCKED_SENDING, 409)
 
 
 @router.post("/approvals")
 def approve(payload: ApproveRequest, request: Request):
+    _guard_sandbox_sending(request)
     _require_sender(request)
     return call(lambda: service(request).approve(payload.batch_id, [item.model_dump() for item in payload.items]))
 
@@ -92,12 +105,14 @@ def batch_summary(batch_id: str, request: Request):
 
 @router.post("/batches/{batch_id}/run")
 def run(batch_id: str, request: Request):
+    _guard_sandbox_sending(request)
     _require_sender(request)
     return call(lambda: service(request).run_batch(batch_id))
 
 
 @router.post("/batches/{batch_id}/continue")
 def continue_batch(batch_id: str, request: Request):
+    _guard_sandbox_sending(request)
     _require_sender(request)
     return call(lambda: service(request).continue_batch(batch_id))
 
@@ -109,6 +124,7 @@ def cancel_task(task_id: str, request: Request):
 
 @router.post("/tasks/{task_id}/continue")
 def continue_task(task_id: str, request: Request):
+    _guard_sandbox_sending(request)
     _require_sender(request)
     return call(lambda: service(request).continue_task(task_id))
 
@@ -135,4 +151,11 @@ def followup_history(job_id: int, request: Request):
 
 @router.post("/jobs/{job_id}/followup")
 def set_followup(job_id: int, payload: FollowupRequest, request: Request):
-    return call(lambda: service(request).repository.followup(job_id, payload.status, payload.expected_version_seq))
+    return call(
+        lambda: service(request).repository.followup(
+            job_id,
+            payload.status,
+            payload.expected_version_seq,
+            resume_version_id=payload.resume_version_id,
+        )
+    )

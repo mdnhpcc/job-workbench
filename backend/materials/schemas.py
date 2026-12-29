@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
+from backend.materials.themes import ResumeThemeId
 from backend.profiles.schemas import ResumeSectionKey, StrictModel, validate_section_order
 
 
@@ -49,6 +50,7 @@ class ReflowRequest(StrictModel):
     font_size_px: float = Field(default=12.0, ge=11.0, le=15.0)
     line_height: float = Field(default=1.42, ge=1.22, le=1.65)
     page_margin_mm: int = Field(default=11, ge=8, le=22)
+    theme_id: ResumeThemeId | None = Field(default=None)
 
 
 class SourceOrderRequest(StrictModel):
@@ -74,3 +76,22 @@ class PrepareInterviewRequest(StrictModel):
     duration_minutes: Literal[15, 30, 45] = 30
     extra_context: str = Field(default="", max_length=1000)
     include_job_note: bool = False
+    include_jd_hard_gaps: bool = False
+    include_past_exposed_gaps: bool = False
+
+
+class InterviewRecordCreateRequest(StrictModel):
+    round_name: str = Field(max_length=100)
+    interview_at: str | None = Field(default=None, max_length=64)
+    resume_version_id: str | None = Field(default=None, max_length=100)
+    notes_text: str = Field(default="", max_length=20000)
+    external_debrief_text: str = Field(default="", max_length=50000)
+    exposed_gaps: list[str] = Field(default_factory=list, max_length=50)
+
+
+class InterviewRecordUpdateRequest(InterviewRecordCreateRequest):
+    pass
+
+
+class ExtractExposedGapsRequest(StrictModel):
+    debrief_text: str = Field(default="", max_length=50000)

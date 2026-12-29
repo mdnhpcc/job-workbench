@@ -1,0 +1,320 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="pdf-visual-template" content="css-theme-v1"><meta name="resume-theme" content="modern-slate"><style>
+/* Theme 2: modern-slate (CN Tech/PM Single-Column) */
+:root {
+  --body-size: 9.5pt;
+  --body-leading: 1.48;
+  --page-margin: 12.5mm;
+  --space-scale: 1.0;
+
+  --accent: #1B4E5E;
+  --accent-surface: #F3F6F8;
+  --accent-border: #C9D8DF;
+  --ink: #1F2937;
+  --ink-secondary: #374151;
+  --ink-muted: #64748B;
+  --rule-light: #E2E8F0;
+  --font-sans: "Helvetica Neue", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+
+@page {
+  size: A4;
+  margin: var(--page-margin);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  color: var(--ink);
+  background: #FFFFFF;
+  font-family: var(--font-sans);
+  font-size: var(--body-size);
+  line-height: var(--body-leading);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  overflow-wrap: break-word;
+}
+
+@media screen {
+  body {
+    width: 210mm;
+    min-height: 297mm;
+    margin: 0 auto;
+    padding: var(--page-margin);
+  }
+}
+
+@media print {
+  html, body {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
+/* Header: Crisp left-aligned with optional right portrait */
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 0;
+  margin-bottom: calc(11pt * var(--space-scale));
+  break-inside: avoid;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+header .identity {
+  order: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+header .portrait-frame {
+  order: 2;
+  flex: 0 0 auto;
+  width: 24mm;
+  height: 32mm;
+  border-radius: 2pt;
+  border: 0.75pt solid var(--accent-border);
+  overflow: hidden;
+  background: var(--accent-surface);
+}
+
+header .portrait-frame:empty {
+  display: none;
+}
+
+header img.portrait {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  image-orientation: from-image;
+}
+
+header h1 {
+  margin: 0 0 calc(4pt * var(--space-scale)) 0;
+  font-size: calc(var(--body-size) * 1.95);
+  line-height: 1.18;
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: 0.03em;
+}
+
+.contact-primary,
+.contact-extra {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10pt;
+  row-gap: 1.5pt;
+  margin: 0 0 calc(1.5pt * var(--space-scale)) 0;
+  font-size: calc(var(--body-size) * 0.93);
+  line-height: 1.4;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.contact-wechat {
+  display: block;
+  margin: 0 0 calc(1.5pt * var(--space-scale)) 0;
+  font-size: calc(var(--body-size) * 0.93);
+  line-height: 1.4;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.contact-extra {
+  margin-bottom: 0;
+  color: var(--ink-muted);
+}
+
+/* Sections: Left Accent Bar + Subtle Tinted Strip */
+section {
+  margin-bottom: calc(10.5pt * var(--space-scale));
+}
+
+section:last-child {
+  margin-bottom: 0;
+}
+
+section > h2 {
+  margin: 0 0 calc(6pt * var(--space-scale)) 0;
+  padding: calc(2.5pt * var(--space-scale)) 8pt;
+  font-size: calc(var(--body-size) * 1.1);
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  background: var(--accent-surface);
+  border-left: 3pt solid var(--accent);
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+/* Articles & Experience */
+article {
+  margin-bottom: calc(8pt * var(--space-scale));
+  break-inside: auto;
+}
+
+article:last-child {
+  margin-bottom: 0;
+}
+
+.experience-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 2pt;
+  margin-bottom: calc(3pt * var(--space-scale));
+  break-inside: avoid;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.experience-head h3 {
+  margin: 0;
+  font-size: calc(var(--body-size) * 1.05);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.experience-head .experience-role {
+  font-size: var(--body-size);
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.experience-head .date {
+  margin-left: auto;
+  font-size: calc(var(--body-size) * 0.92);
+  color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+h3.work-project {
+  margin: calc(4pt * var(--space-scale)) 0 calc(2pt * var(--space-scale)) 0;
+  font-size: var(--body-size);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+  break-inside: avoid;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.work-project-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2pt 8px;
+  margin: calc(4pt * var(--space-scale)) 0 calc(2pt * var(--space-scale)) 0;
+  font-size: var(--body-size);
+  font-weight: 600;
+  color: var(--ink);
+  break-inside: avoid;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.work-project-head h3.work-project {
+  margin: 0;
+  font-size: var(--body-size);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+h4 {
+  margin: calc(3.5pt * var(--space-scale)) 0 calc(2pt * var(--space-scale)) 0;
+  font-size: var(--body-size);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--accent);
+  break-inside: avoid;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+p.tech-stack {
+  margin: 0 0 calc(3.5pt * var(--space-scale)) 0;
+  padding: calc(1.5pt * var(--space-scale)) 6pt;
+  font-size: calc(var(--body-size) * 0.9);
+  color: var(--ink-secondary);
+  background: var(--accent-surface);
+  border-left: 1.5pt solid var(--accent-border);
+  white-space: pre-line;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.experience-head + ul,
+.work-project + ul,
+.work-project-head + ul,
+p.tech-stack + ul,
+h4 + ul {
+  break-before: avoid;
+  page-break-before: avoid;
+}
+
+/* Lists */
+ul {
+  margin: 0;
+  padding-left: 1.25em;
+  orphans: 2;
+  widows: 2;
+}
+
+ul > li {
+  margin-bottom: calc(2.5pt * var(--space-scale));
+  color: var(--ink);
+  white-space: pre-line;
+  break-inside: avoid;
+  orphans: 2;
+  widows: 2;
+}
+
+ul > li:last-child {
+  margin-bottom: 0;
+}
+
+ul > li::marker {
+  color: var(--accent);
+}
+
+/* Education & Certificates */
+p.education {
+  margin: 0 0 calc(4pt * var(--space-scale)) 0;
+  color: var(--ink);
+  break-inside: avoid;
+  orphans: 2;
+  widows: 2;
+}
+
+p.education:last-child {
+  margin-bottom: 0;
+}
+
+span.certificate {
+  display: inline-block;
+  margin: 0 5pt calc(3pt * var(--space-scale)) 0;
+  padding: 1pt 5.5pt;
+  border-radius: 2pt;
+  font-size: calc(var(--body-size) * 0.9);
+  color: var(--accent);
+  background: var(--accent-surface);
+  border: 0.6pt solid var(--accent-border);
+  break-inside: avoid;
+}
+{{LAYOUT_CSS}}
+</style></head><body>{{RESUME_BODY}}</body></html>

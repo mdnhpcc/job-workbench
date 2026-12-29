@@ -336,6 +336,7 @@ def test_facts_master_fallback_and_tamper_checks(tmp_path):
         ("paused", "hidden", False),
         ("paused", "communicating", True),
         ("paused", "interviewable", True),
+        ("paused", "offer", True),
         ("closed", None, False),
         ("closed", "pending_contact", False),
         ("closed", "awaiting_reply", False),
@@ -343,6 +344,7 @@ def test_facts_master_fallback_and_tamper_checks(tmp_path):
         ("closed", "hidden", False),
         ("closed", "communicating", True),
         ("closed", "interviewable", True),
+        ("closed", "offer", True),
     ],
 )
 def test_closed_job_eligibility_matrix_for_materials_and_interview(

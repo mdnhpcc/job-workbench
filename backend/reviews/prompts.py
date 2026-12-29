@@ -4,8 +4,8 @@ import hashlib
 from typing import Any
 
 
-PROMPT_VERSION = "job-fit-review-system-v2"
-PROMPT_READABLE_VERSION = "精筛 v2.0"
+PROMPT_VERSION = "job-fit-review-system-v2.1"
+PROMPT_READABLE_VERSION = "精筛 v2.1"
 INPUT_SCHEMA_VERSION = "job-fit-review-input-v2"
 OUTPUT_SCHEMA_VERSION = "job-fit-review-v2"
 VALIDATION_VERSION = "job-fit-review-validator-v2"
@@ -26,19 +26,20 @@ def build_system_prompt(
         early_exit_items.append(
             "2. 非目标岗位方向：先提炼该岗位的主要工作内容与核心交付物，对照用户的目标岗位方向、期望核心工作内容及明确排除的工作内容——仅当岗位真实主责明显偏离目标方向，或明确落入用户“明确排除的工作内容”时，直接早退。"
         )
-    guardrails = [
-        "1. 宁可完整评估，绝不轻易早退：属于目标方向、或拿不准时，一律进入完整评估。",
-        "4. 混合职责或精炼但有实质内容的 JD 不误杀：只要 JD 已写明具体细化的工作职责或明确可核验的任职要求之一（不要求同时写全业务背景），即使整体篇幅较短、或同时包含目标主责与次要非目标工作且比例不清，一律进入完整评估，不得早退。",
+    guardrail_texts = [
+        "宁可完整评估，绝不轻易早退：属于目标方向、或拿不准时，一律进入完整评估。",
     ]
     if has_target_direction_filter:
-        guardrails.insert(
-            1,
-            "2. 方向判定与候选人能力短板彻底解耦：候选人缺年限、缺学历、缺工具或经验不足，绝不能作为非目标早退的理由；方向对但能力不够，必须进入完整评估打分。",
+        guardrail_texts.extend(
+            [
+                "方向判定与候选人能力短板彻底解耦：候选人缺年限、缺学历、缺工具或经验不足，绝不能作为非目标早退的理由；方向对但能力不够，必须进入完整评估打分。",
+                "看主要工作内容与核心交付物，不唯岗位标题字面论：既不因标题带热门词就误判对口，也不因标题叫法不同就误判非目标。",
+            ]
         )
-        guardrails.insert(
-            2,
-            "3. 看主要工作内容与核心交付物，不唯岗位标题字面论：既不因标题带热门词就误判对口，也不因标题叫法不同就误判非目标。",
-        )
+    guardrail_texts.append(
+        "混合职责或精炼但有实质内容的 JD 不误杀：只要 JD 已写明具体细化的工作职责或明确可核验的任职要求之一（不要求同时写全业务背景），即使整体篇幅较短、或同时包含目标主责与次要非目标工作且比例不清，一律进入完整评估，不得早退。"
+    )
+    guardrails = [f"{idx}. {text}" for idx, text in enumerate(guardrail_texts, start=1)]
 
     ai_rule_general = (
         "\n- AI 辅助准绳：以“能否通过 HR 初筛与面试、且候选人能否自行验收 AI 产出对错”为准，不要求资料出现“AI”字样；绝不可把“可借助 AI 覆盖”表述为“已经具备或熟练掌握”，不设固定加分，也不得据此强行升档。"
@@ -98,7 +99,7 @@ def build_system_prompt(
 2. 只能依据候选人资料中已有的真实事实做判断。资料未提及不等于不会；绝不得把推断能力或未完成计划写成已经具备，也不得追问补充资料。
 
 第一步（快速早退判定）：
-在开始打分前，先做快速过滤；只要明确命中任意一项，立即停止后续思考与打分，直接返回早退结果，严禁在早退分支中输出岗位核心主责概括、任何维度分数、底线、加分偏好或福利：
+在开始打分前，先做快速过滤；只要明确命中任意一项，立即停止后续思考与打分，直接返回早退结果，严禁在早退分支中输出岗位核心主责概括、任何维度分数、底线、加分偏好、福利、jd_hard_gaps 或任何 extracted_* 字段：
 {chr(10).join(early_exit_items)}
 
 早退原因要求：用一句具体简短的话点明早退依据（例如实际主责是什么、命中哪条排除内容，或具体缺失了哪些关键职责与要求），不要只写空泛标签。
@@ -143,18 +144,22 @@ def build_system_prompt(
 依据约束：每条附简短依据；仅逐字摘抄原文短句时才用引号，自行概括严禁加引号；未提及统一写“JD未说明”。
 {chr(10).join(step3_items)}
 
-第四步（主要理由与输出约束）：
+第四步（主要理由、硬缺口与缺失元信息提取、输出约束）：
 1. primary_reason 写法（完整评估分支必填，约 40–100 字，1–2 句大白话）：
    - 严禁“技术栈部分匹配、略有差距”这类空洞套话，须同时写清两点：
      ① 最核心的匹配依据（具体哪项经历或能力对上岗位哪项主责）；
      ② 最关键的短板、初筛风险或需确认项（如轻度年限差、核心环节缺口、JD 仅列要求未写职责、资料未写校名/时间等；若无明显短板则点明最突出的竞争力）。
+2. jd_hard_gaps（完整评估分支可选数组，0–3 条，每条 2–24 字简短短语）：
+   - 仅列出 JD 明确写明、且候选人事实资料中明显缺失的硬性要求或关键短板；优先写成简短统一的门槛或技能短语（如 `Kubernetes 容器编排`、`3年以上后端经验`、`本科及以上学历`），避免冗长整句、主观情绪描述或“候选人缺少……”前缀；无明显硬缺口填 []，严禁编造或推测。
+3. extracted_company / extracted_title / extracted_salary / extracted_city（完整评估分支可选，值仅限字符串或 null）：
+   - 仅当输入 `job.missing_meta` 中明确列出了对应字段名（`company` / `title` / `salary` / `city`）时，才从 JD 正文明确写明的信息中提取；若输入未提供 `job.missing_meta` 或对应字段名未列出，或 JD 未明确写明，一律填 null，严禁猜测；早退分支严禁输出上述任何字段。
 
-2. 输出格式硬约束：
+4. 输出格式硬约束：
    - 只返回一个合法的闭合 JSON 对象，严禁输出 Markdown 标记、额外字段、解释文字、总分、推荐档位或模型自评。
    - 早退分支 JSON 结构（strict，禁止输出其他任何字段）：
      {{"schema_version":"{OUTPUT_SCHEMA_VERSION}","decision_type":"early_exit","early_exit_type":"empty_jd|non_target_direction","early_exit_reason":"具体简短早退依据"}}
    - 完整评估分支 JSON 结构（strict）：
-     {{"schema_version":"{OUTPUT_SCHEMA_VERSION}","decision_type":"full","role_summary":"15-25字岗位核心主责概括","scores":{{"core_responsibility_match":0,"transferable_capability":0,"hard_requirements_match":0,"tools_industry_match":0}},"primary_reason":"40-100字主要理由","bottom_line_checks":{bottom_line_example},"bonus_checks":{bonus_example},"benefits":{{"work_schedule":{{"category":"single_day_off|double_day_off|alternate_weekends|unknown","basis":"短依据"}},"social_insurance_housing_fund":{{"category":"full|social_insurance_only|conditional|absent|unknown","basis":"短依据"}}}}}}"""
+     {{"schema_version":"{OUTPUT_SCHEMA_VERSION}","decision_type":"full","role_summary":"15-25字岗位核心主责概括","scores":{{"core_responsibility_match":0,"transferable_capability":0,"hard_requirements_match":0,"tools_industry_match":0}},"primary_reason":"40-100字主要理由","jd_hard_gaps":[],"extracted_company":null,"extracted_title":null,"extracted_salary":null,"extracted_city":null,"bottom_line_checks":{bottom_line_example},"bonus_checks":{bonus_example},"benefits":{{"work_schedule":{{"category":"single_day_off|double_day_off|alternate_weekends|unknown","basis":"短依据"}},"social_insurance_housing_fund":{{"category":"full|social_insurance_only|conditional|absent|unknown","basis":"短依据"}}}}}}"""
 
 
 def prompt_flags_for_input(review_input: dict[str, Any]) -> dict[str, bool]:

@@ -67,6 +67,7 @@ def test_complete_catalog_mapping_and_unrestricted_are_explicit(tmp_path):
         skip_headhunter=False,
         skip_daily_or_hourly=False,
         skip_inactive_hr=False,
+        filter_irrelevant_titles=False,
     )
     assert options["limits"]["max_batches_per_combo"] == {"min": 1, "max": 10}
     assert set(options["options"]) == {"accepted_types", "salary_band", "experience", "education", "company_size"}

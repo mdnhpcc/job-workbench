@@ -5,7 +5,7 @@ import type { BoardStatus } from '../../api/reviews'
 import type { HrReplyItem } from '../../api/monitoring'
 import type { BoardItem } from '../../types/reviews'
 import type { Followup, FollowupAction } from '../../types/sending'
-import { earlyExitTypeLabel, formatDateTime } from '../../utils/labels'
+import { earlyExitTypeLabel, formatDateTime, materialErrorLabel, platformLabel } from '../../utils/labels'
 import type { WorkspaceTab } from './JobWorkspaceDrawer.vue'
 import {
   BOARD_STATUS_LABELS,
@@ -14,10 +14,11 @@ import {
   formatScoreBreakdown,
   openBossChat,
   openExternalJob,
+  resolveJobCapabilities,
   safeExternalJobUrl,
 } from './boardHelpers'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   item: BoardItem & { followup: Followup }
   status: BoardStatus
   threshold: number
@@ -28,7 +29,10 @@ const props = defineProps<{
   changingFollowup: boolean
   blacklisting: boolean
   hrReplies: HrReplyItem[]
-}>()
+  bossConnectorEnabled?: boolean
+}>(), {
+  bossConnectorEnabled: true,
+})
 
 const emit = defineEmits<{
   toggle: [jobId: number, checked: boolean]
@@ -36,9 +40,17 @@ const emit = defineEmits<{
   'open-review-detail': [reviewItemId: number]
   'open-workspace': [item: BoardItem & { followup: Followup }, tab: WorkspaceTab]
   'open-note': [item: BoardItem & { followup: Followup }]
-  'change-status': [jobId: number, action: FollowupAction, versionSeq: number]
+  'change-status': [jobId: number, action: FollowupAction, versionSeq: number, resumeVersionId?: string | null]
   'blacklist-company': [item: BoardItem & { followup: Followup }]
 }>()
+
+const capabilities = computed(() => resolveJobCapabilities(props.item))
+const canOpenSourceUrl = computed(
+  () => capabilities.value.can_open_source_url && Boolean(safeExternalJobUrl(props.item.detail_url)),
+)
+const canSendViaConnector = computed(() => capabilities.value.can_send_via_connector)
+const canSendAction = computed(() => props.bossConnectorEnabled && canSendViaConnector.value)
+const canMonitorChat = computed(() => props.bossConnectorEnabled && capabilities.value.can_monitor_chat)
 
 const hasReadyGreeting = computed(() =>
   Boolean(
@@ -48,13 +60,24 @@ const hasReadyGreeting = computed(() =>
   ),
 )
 
-const approvalDisabled = computed(() => !hasReadyGreeting.value || Boolean(props.sendDisabled))
+const approvalDisabled = computed(
+  () => !canSendViaConnector.value || !hasReadyGreeting.value || Boolean(props.sendDisabled),
+)
 
 const approvalDisabledTitle = computed(() => {
+  if (!canSendViaConnector.value) {
+    return '当前岗位暂不支持通过连接器发送，请复制招呼语后前往原平台人工投递'
+  }
   if (!hasReadyGreeting.value) return '请先生成并确认招呼语'
   if (props.sendDisabled) return '发送适配器已禁用'
   return undefined
 })
+
+const sendActionDisabledTitle = computed(() =>
+  !canSendViaConnector.value
+    ? '当前岗位暂不支持通过连接器发送，请复制招呼语后前往原平台人工投递'
+    : undefined,
+)
 
 const jobMetaPrefix = computed(() =>
   [props.item.company, props.item.city?.trim(), props.item.salary?.trim()]
@@ -93,9 +116,49 @@ onBeforeUnmount(() => {
   }
 })
 
+const showSourceBadge = computed(() =>
+  Boolean((props.item.platform && props.item.platform !== 'boss') || props.item.ingest_mode === 'manual'),
+)
+
+const sourceBadgeText = computed(() => {
+  if (props.item.ingest_mode === 'manual' && props.item.platform === 'boss') {
+    return '手动粘贴 · BOSS直聘'
+  }
+  return platformLabel(props.item.platform)
+})
+
+const sourceBadgeClass = computed(() => {
+  if (props.item.platform === 'liepin') return 'source-badge source-badge--liepin'
+  if (props.item.platform === '51job') return 'source-badge source-badge--51job'
+  if (props.item.platform === 'zhilian') return 'source-badge source-badge--zhilian'
+  if (props.item.ingest_mode === 'manual' || props.item.platform === 'manual') {
+    return 'source-badge source-badge--manual'
+  }
+  return 'source-badge'
+})
+
+const hardGaps = computed(() =>
+  (props.item.review.jd_hard_gaps ?? []).map(g => String(g ?? '').trim()).filter(Boolean),
+)
+const visibleHardGaps = computed(() => hardGaps.value.slice(0, 3))
+const extraHardGapCount = computed(() => Math.max(0, hardGaps.value.length - 3))
+
+const BIND_RESUME_ACTIONS = new Set<FollowupAction>(['awaiting_reply', 'communicating', 'interviewable'])
+
 function handleMenuStatusChange(action: FollowupAction) {
   moreOpen.value = false
-  emit('change-status', props.item.job_id, action, props.item.followup.version_seq)
+  const bindResumeId = BIND_RESUME_ACTIONS.has(action) ? (props.item.latest_resume_id ?? null) : null
+  emit('change-status', props.item.job_id, action, props.item.followup.version_seq, bindResumeId)
+}
+
+function handleMarkManualApplied() {
+  emit(
+    'change-status',
+    props.item.job_id,
+    'awaiting_reply',
+    props.item.followup.version_seq,
+    props.item.latest_resume_id ?? null,
+  )
 }
 
 function handleBlacklistConfirm() {
@@ -121,7 +184,7 @@ function handleBlacklistConfirm() {
           >
             加入批量定制名单
           </el-checkbox>
-          <span :title="approvalDisabledTitle" class="batch-approval-wrap">
+          <span v-if="canSendAction" :title="approvalDisabledTitle" class="batch-approval-wrap">
             <el-checkbox
               :model-value="approved"
               :disabled="approvalDisabled"
@@ -135,15 +198,24 @@ function handleBlacklistConfirm() {
         <h2>{{ item.title }}</h2>
         <p class="job-meta tabular-nums">{{ jobMetaPrefix ? `${jobMetaPrefix} · ` : '' }}岗位 #{{ item.job_id }}</p>
         <div class="job-tags">
+          <el-tag v-if="showSourceBadge" type="info" effect="plain" :class="sourceBadgeClass">{{ sourceBadgeText }}</el-tag>
           <el-tag v-if="item.review.decision_type === 'early_exit'" type="warning">预筛淘汰</el-tag>
           <el-tag v-else type="success">{{ BOARD_STATUS_LABELS[item.followup.status] }}</el-tag>
           <el-tag v-if="approved" type="primary">已加入批量发送</el-tag>
           <el-tag v-if="item.send_type" type="info">
             {{ item.send_type === 'image_text' ? '图片与文字已发送' : '仅文字已发送' }}
           </el-tag>
+          <button
+            v-if="(item.interview_record_count ?? 0) > 0"
+            type="button"
+            class="interview-archive-badge"
+            @click="emit('open-workspace', item, 'interview_archive')"
+          >
+            已记录 {{ item.interview_record_count }} 轮面试
+          </button>
           <el-tag v-if="item.has_updates" type="warning">有更新可应用</el-tag>
           <el-tag v-if="item.latest_failure" type="danger">
-            最近重筛失败：{{ item.latest_failure }}
+            最近重筛失败：{{ materialErrorLabel(item.latest_failure) }}
           </el-tag>
         </div>
       </div>
@@ -165,7 +237,7 @@ function handleBlacklistConfirm() {
           </el-button>
           <el-button
             class="side-action-btn"
-            :disabled="!safeExternalJobUrl(item.detail_url)"
+            :disabled="!canOpenSourceUrl"
             @click="openExternalJob(item.detail_url)"
           >
             原岗位页面
@@ -203,26 +275,28 @@ function handleBlacklistConfirm() {
     </template>
 
     <template v-else>
-      <div
-        v-for="reply in hrReplies"
-        :key="`reply-${reply.job_id}`"
-        class="hr-reply-strip"
-      >
-        <div class="hr-reply-main">
-          <el-tag v-if="reply.unread_count > 0" type="danger" size="small">未读 {{ reply.unread_count }}</el-tag>
-          <span class="hr-reply-text">
-            HR 最新回复（{{ reply.hr_name || 'HR' }} · {{ reply.time_text || formatDateTime(reply.detected_at) }}）：{{ reply.latest_message }}
-          </span>
-        </div>
-        <el-button
-          size="small"
-          type="primary"
-          plain
-          @click="openBossChat()"
+      <template v-if="canMonitorChat">
+        <div
+          v-for="reply in hrReplies"
+          :key="`reply-${reply.job_id}`"
+          class="hr-reply-strip"
         >
-          打开 BOSS 聊天
-        </el-button>
-      </div>
+          <div class="hr-reply-main">
+            <el-tag v-if="reply.unread_count > 0" type="danger" size="small">未读 {{ reply.unread_count }}</el-tag>
+            <span class="hr-reply-text">
+              HR 最新回复（{{ reply.hr_name || 'HR' }} · {{ reply.time_text || formatDateTime(reply.detected_at) }}）：{{ reply.latest_message }}
+            </span>
+          </div>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            @click="openBossChat()"
+          >
+            打开 BOSS 聊天
+          </el-button>
+        </div>
+      </template>
       <el-alert
         v-if="item.followup.status !== 'hidden' && item.projection.base_score !== null && item.projection.base_score < threshold"
         type="warning"
@@ -240,6 +314,19 @@ function handleBlacklistConfirm() {
       <p v-if="item.review.role_summary" class="role-summary">
         <b>核心主责：</b>{{ item.review.role_summary }}
       </p>
+      <div v-if="visibleHardGaps.length" class="hard-gaps-strip">
+        <span class="hard-gaps-label">JD 硬缺口：</span>
+        <el-tag
+          v-for="(gap, idx) in visibleHardGaps"
+          :key="`gap-${idx}-${gap}`"
+          size="small"
+          type="warning"
+          effect="plain"
+        >
+          {{ gap }}
+        </el-tag>
+        <span v-if="extraHardGapCount > 0" class="hard-gaps-extra">+{{ extraHardGapCount }}</span>
+      </div>
       <p
         v-if="status === 'pending_contact' && hasReadyGreeting && item.latest_greeting"
         class="greeting-preview"
@@ -257,12 +344,25 @@ function handleBlacklistConfirm() {
           定制简历与招呼语
         </el-button>
         <el-button
+          v-if="canSendAction"
           size="small"
           type="primary"
           plain
+          :disabled="!canSendViaConnector"
+          :title="sendActionDisabledTitle"
           @click="emit('open-workspace', item, 'approval')"
         >
           审核并确认发送
+        </el-button>
+        <el-button
+          v-else-if="item.followup.status === 'pending_contact'"
+          size="small"
+          type="primary"
+          plain
+          :disabled="changingFollowup"
+          @click="handleMarkManualApplied"
+        >
+          标记已投递
         </el-button>
         <el-button
           size="small"
@@ -365,7 +465,53 @@ function handleBlacklistConfirm() {
 .job-tags {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+
+.source-badge--liepin {
+  color: #c2410c;
+  background: #fff7ed;
+  border-color: #fed7aa;
+}
+
+.source-badge--51job {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.source-badge--zhilian {
+  color: #0f766e;
+  background: #f0fdfa;
+  border-color: #99f6e4;
+}
+
+.source-badge--manual {
+  color: #6d28d9;
+  background: #f5f3ff;
+  border-color: #ddd6fe;
+}
+
+.interview-archive-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.interview-archive-badge:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
 }
 
 .job-top,
@@ -494,6 +640,26 @@ function handleBlacklistConfirm() {
   margin: 10px 0 4px;
   color: #1e293b !important;
   line-height: 1.55;
+}
+
+.hard-gaps-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+
+.hard-gaps-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #b45309;
+}
+
+.hard-gaps-extra {
+  font-size: 12px;
+  font-weight: 600;
+  color: #b45309;
 }
 
 .greeting-preview {

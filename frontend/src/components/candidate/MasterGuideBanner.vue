@@ -6,7 +6,7 @@ import { detectResumeMode } from './factEditorModel'
 import ResumeModeExamplesDialog from './ResumeModeExamplesDialog.vue'
 
 const props = defineProps<{ facts: CandidateFacts }>()
-const collapsed = ref(false)
+const collapsed = ref(true)
 const examplesOpen = ref(false)
 const mode = computed(() => detectResumeMode(props.facts))
 </script>

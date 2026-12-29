@@ -11,6 +11,7 @@ from typing import Any
 from backend.materials.contract import ResumeChoice, effective_project_item_limit, work_bucket_limits
 from backend.materials.materializer import assert_verbatim, materialize_resume
 from backend.materials.project_order import normalize_project_order
+from backend.materials.themes import DEFAULT_RESUME_THEME_ID, resolve_theme_id
 from backend.profiles.limits import (
     CANDIDATE_ENTRY_MIN_ITEMS,
     MAX_SELECTION_PROJECTS,
@@ -260,11 +261,15 @@ def estimate_resume_page_bounds(frozen: dict[str, Any]) -> dict[str, Any]:
 
 def _clean_layout(layout: dict[str, Any] | None) -> dict[str, Any]:
     raw = layout or {}
-    return {
+    result: dict[str, Any] = {
         "font_size_px": round(float(raw.get("font_size_px", 12.0)), 1),
         "line_height": round(float(raw.get("line_height", 1.42)), 2),
         "page_margin_mm": int(raw.get("page_margin_mm", 11)),
     }
+    theme_id = resolve_theme_id(raw.get("theme_id"))
+    if theme_id != DEFAULT_RESUME_THEME_ID:
+        result["theme_id"] = theme_id
+    return result
 
 
 def build_page_fit(
@@ -741,14 +746,17 @@ def prune_choice_once(
 
 def _effective_tightening_ladder(base_layout: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     cleaned = _clean_layout(base_layout)
+    theme_id = cleaned.get("theme_id")
     steps: list[dict[str, Any]] = []
     seen: set[tuple[float, float, int]] = {(cleaned["font_size_px"], cleaned["line_height"], cleaned["page_margin_mm"])}
     for raw in TIGHTENING_LADDER:
-        candidate = {
+        candidate: dict[str, Any] = {
             "font_size_px": round(min(float(raw["font_size_px"]), cleaned["font_size_px"]), 1),
             "line_height": round(min(float(raw["line_height"]), cleaned["line_height"]), 2),
             "page_margin_mm": min(int(raw["page_margin_mm"]), cleaned["page_margin_mm"]),
         }
+        if theme_id:
+            candidate["theme_id"] = theme_id
         key = (candidate["font_size_px"], candidate["line_height"], candidate["page_margin_mm"])
         if key not in seen:
             seen.add(key)

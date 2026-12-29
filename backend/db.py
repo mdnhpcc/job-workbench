@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Iterator
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 V11_TABLES = frozenset({
     "candidate_fact_versions",
     "job_preference_versions",
@@ -31,7 +31,39 @@ V11_TABLES = frozenset({
     "send_steps",
     "job_followup_status_versions",
 })
-SCHEMA_TABLES = V11_TABLES | frozenset({"job_chat_bindings"})
+V12_TABLES = V11_TABLES | frozenset({"job_chat_bindings"})
+V13_TABLES = V12_TABLES | frozenset({"model_usage_daily"})
+SCHEMA_TABLES = V13_TABLES | frozenset({"job_interview_records"})
+V13_TRIGGERS = frozenset({"trg_jobs_ingest_mode_immutable"})
+
+JOBS_INGEST_MODE_TRIGGER_DDL = """
+CREATE TRIGGER trg_jobs_ingest_mode_immutable
+BEFORE UPDATE OF ingest_mode ON jobs
+WHEN NEW.ingest_mode <> OLD.ingest_mode
+BEGIN
+  SELECT RAISE(ABORT, 'JOBS_INGEST_MODE_IMMUTABLE');
+END
+"""
+
+MODEL_USAGE_DAILY_DDL = """
+CREATE TABLE model_usage_daily (
+  usage_date TEXT NOT NULL CHECK(length(usage_date) = 10),
+  stage TEXT NOT NULL CHECK(length(trim(stage)) > 0),
+  model_name TEXT NOT NULL CHECK(length(trim(model_name)) > 0),
+  call_count INTEGER NOT NULL DEFAULT 0 CHECK(call_count >= 0),
+  success_count INTEGER NOT NULL DEFAULT 0 CHECK(success_count >= 0),
+  failed_count INTEGER NOT NULL DEFAULT 0 CHECK(failed_count >= 0),
+  prompt_tokens INTEGER NOT NULL DEFAULT 0 CHECK(prompt_tokens >= 0),
+  prompt_cache_hit_tokens INTEGER NOT NULL DEFAULT 0 CHECK(prompt_cache_hit_tokens >= 0),
+  prompt_cache_miss_tokens INTEGER NOT NULL DEFAULT 0 CHECK(prompt_cache_miss_tokens >= 0),
+  completion_tokens INTEGER NOT NULL DEFAULT 0 CHECK(completion_tokens >= 0),
+  total_tokens INTEGER NOT NULL DEFAULT 0 CHECK(total_tokens >= 0),
+  reasoning_tokens INTEGER NOT NULL DEFAULT 0 CHECK(reasoning_tokens >= 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (usage_date, stage, model_name)
+);
+CREATE INDEX idx_model_usage_daily_date ON model_usage_daily(usage_date DESC);
+"""
 
 V11_TO_V12_DDL = """
 CREATE TABLE job_chat_bindings (
@@ -46,6 +78,22 @@ CREATE TABLE job_chat_bindings (
 );
 CREATE INDEX idx_job_chat_bindings_hr ON job_chat_bindings(hr_name);
 CREATE INDEX idx_job_chat_bindings_boss ON job_chat_bindings(encrypt_boss_id);
+"""
+
+JOB_INTERVIEW_RECORDS_DDL = """
+CREATE TABLE job_interview_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+  round_name TEXT NOT NULL CHECK(length(trim(round_name)) > 0),
+  interview_at TEXT,
+  resume_version_id TEXT REFERENCES resume_versions(id) ON DELETE RESTRICT,
+  notes_text TEXT NOT NULL DEFAULT '',
+  external_debrief_text TEXT NOT NULL DEFAULT '',
+  exposed_gaps_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(exposed_gaps_json)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_job_interview_records_job ON job_interview_records(job_id, created_at DESC);
 """
 
 SCHEMA_DDL = """
@@ -81,7 +129,7 @@ CREATE INDEX idx_selection_fact_seq ON resume_selection_versions(fact_version_id
 
 CREATE TABLE collection_tasks (
   id TEXT PRIMARY KEY,
-  platform TEXT NOT NULL CHECK(platform = 'boss'),
+  platform TEXT NOT NULL CHECK(length(trim(platform)) > 0),
   search_snapshot_json TEXT NOT NULL CHECK(json_valid(search_snapshot_json)),
   search_snapshot_sha256 TEXT NOT NULL CHECK(length(search_snapshot_sha256) = 64),
   settings_snapshot_json TEXT NOT NULL CHECK(json_valid(settings_snapshot_json)),
@@ -112,24 +160,29 @@ CREATE INDEX idx_collection_batches_quota ON collection_batches(quota_date, id);
 
 CREATE TABLE jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  platform TEXT NOT NULL CHECK(platform = 'boss'),
+  platform TEXT NOT NULL CHECK(length(trim(platform)) > 0),
   stable_job_id TEXT NOT NULL,
-  normalized_url TEXT NOT NULL,
+  normalized_url TEXT CHECK(normalized_url IS NULL OR length(trim(normalized_url)) > 0),
   title TEXT NOT NULL,
   company TEXT NOT NULL,
   current_detail_version_id INTEGER REFERENCES job_detail_versions(id) ON DELETE RESTRICT,
   current_preparation_id INTEGER REFERENCES shared_jd_preparations(id) ON DELETE RESTRICT,
   availability TEXT NOT NULL DEFAULT 'active' CHECK(availability IN ('active','paused','closed')),
+  ingest_mode TEXT NOT NULL DEFAULT 'connector' CHECK(ingest_mode IN ('connector','manual')),
+  dedup_fingerprint TEXT CHECK(dedup_fingerprint IS NULL OR length(trim(dedup_fingerprint)) > 0),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  city TEXT,
+  salary TEXT,
   UNIQUE(platform, stable_job_id)
 );
+CREATE INDEX idx_jobs_dedup_fingerprint ON jobs(dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 
 CREATE TABLE staged_jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  platform TEXT NOT NULL CHECK(platform = 'boss'),
+  platform TEXT NOT NULL CHECK(length(trim(platform)) > 0),
   stable_job_id TEXT NOT NULL,
-  normalized_url TEXT NOT NULL,
+  normalized_url TEXT CHECK(normalized_url IS NULL OR length(trim(normalized_url)) > 0),
   current_card_json TEXT NOT NULL CHECK(json_valid(current_card_json)),
   current_card_sha256 TEXT NOT NULL CHECK(length(current_card_sha256) = 64),
   encounter_count INTEGER NOT NULL DEFAULT 0 CHECK(encounter_count >= 0),
@@ -261,6 +314,7 @@ CREATE TABLE review_items (
   created_at TEXT NOT NULL,
   started_at TEXT,
   finished_at TEXT,
+  jd_hard_gaps_json TEXT CHECK(jd_hard_gaps_json IS NULL OR json_valid(jd_hard_gaps_json)),
   UNIQUE(batch_id, job_id)
 );
 CREATE INDEX idx_review_items_job_finished ON review_items(job_id, finished_at DESC, id DESC);
@@ -360,11 +414,12 @@ CREATE INDEX idx_send_steps_task ON send_steps(task_id,ordinal);
 CREATE TABLE job_followup_status_versions (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
-  status TEXT NOT NULL CHECK(status IN ('pending_contact','awaiting_reply','communicating','interviewable','rejected','hidden')),
-  previous_status TEXT CHECK(previous_status IN ('pending_contact','awaiting_reply','communicating','interviewable','rejected','hidden')),
+  status TEXT NOT NULL CHECK(status IN ('pending_contact','awaiting_reply','communicating','interviewable','interviewing','offer','rejected','hidden')),
+  previous_status TEXT CHECK(previous_status IS NULL OR previous_status IN ('pending_contact','awaiting_reply','communicating','interviewable','interviewing','offer','rejected','hidden')),
   source TEXT NOT NULL CHECK(source IN ('manual','send')),
   note TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
+  resume_version_id TEXT REFERENCES resume_versions(id) ON DELETE RESTRICT,
   CHECK(status <> 'hidden' OR (previous_status IS NOT NULL AND previous_status <> 'hidden'))
 );
 CREATE INDEX idx_followup_job_seq ON job_followup_status_versions(job_id,seq DESC);
@@ -382,7 +437,39 @@ CREATE TABLE job_chat_bindings (
 CREATE INDEX idx_job_chat_bindings_hr ON job_chat_bindings(hr_name);
 CREATE INDEX idx_job_chat_bindings_boss ON job_chat_bindings(encrypt_boss_id);
 
-PRAGMA user_version = 12;
+CREATE TABLE model_usage_daily (
+  usage_date TEXT NOT NULL CHECK(length(usage_date) = 10),
+  stage TEXT NOT NULL CHECK(length(trim(stage)) > 0),
+  model_name TEXT NOT NULL CHECK(length(trim(model_name)) > 0),
+  call_count INTEGER NOT NULL DEFAULT 0 CHECK(call_count >= 0),
+  success_count INTEGER NOT NULL DEFAULT 0 CHECK(success_count >= 0),
+  failed_count INTEGER NOT NULL DEFAULT 0 CHECK(failed_count >= 0),
+  prompt_tokens INTEGER NOT NULL DEFAULT 0 CHECK(prompt_tokens >= 0),
+  prompt_cache_hit_tokens INTEGER NOT NULL DEFAULT 0 CHECK(prompt_cache_hit_tokens >= 0),
+  prompt_cache_miss_tokens INTEGER NOT NULL DEFAULT 0 CHECK(prompt_cache_miss_tokens >= 0),
+  completion_tokens INTEGER NOT NULL DEFAULT 0 CHECK(completion_tokens >= 0),
+  total_tokens INTEGER NOT NULL DEFAULT 0 CHECK(total_tokens >= 0),
+  reasoning_tokens INTEGER NOT NULL DEFAULT 0 CHECK(reasoning_tokens >= 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (usage_date, stage, model_name)
+);
+CREATE INDEX idx_model_usage_daily_date ON model_usage_daily(usage_date DESC);
+
+CREATE TABLE job_interview_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+  round_name TEXT NOT NULL CHECK(length(trim(round_name)) > 0),
+  interview_at TEXT,
+  resume_version_id TEXT REFERENCES resume_versions(id) ON DELETE RESTRICT,
+  notes_text TEXT NOT NULL DEFAULT '',
+  external_debrief_text TEXT NOT NULL DEFAULT '',
+  exposed_gaps_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(exposed_gaps_json)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_job_interview_records_job ON job_interview_records(job_id, created_at DESC);
+
+PRAGMA user_version = 14;
 """
 
 
@@ -400,6 +487,206 @@ def connect(path: Path) -> sqlite3.Connection:
 
 def _tables(connection: sqlite3.Connection) -> set[str]:
     return {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+
+
+def _triggers(connection: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+
+
+def _migrate_v12_to_v13(connection: sqlite3.Connection) -> None:
+    connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            """
+            CREATE TABLE collection_tasks_v13 (
+              id TEXT PRIMARY KEY,
+              platform TEXT NOT NULL CHECK(length(trim(platform)) > 0),
+              search_snapshot_json TEXT NOT NULL CHECK(json_valid(search_snapshot_json)),
+              search_snapshot_sha256 TEXT NOT NULL CHECK(length(search_snapshot_sha256) = 64),
+              settings_snapshot_json TEXT NOT NULL CHECK(json_valid(settings_snapshot_json)),
+              settings_snapshot_sha256 TEXT NOT NULL CHECK(length(settings_snapshot_sha256) = 64),
+              status TEXT NOT NULL CHECK(status IN ('pending','running','paused','interrupted','completed','failed')),
+              stop_reason TEXT NOT NULL DEFAULT '',
+              cursor_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(cursor_json)),
+              started_at TEXT,
+              finished_at TEXT,
+              continued_count INTEGER NOT NULL DEFAULT 0 CHECK(continued_count >= 0),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO collection_tasks_v13(
+              id,platform,search_snapshot_json,search_snapshot_sha256,
+              settings_snapshot_json,settings_snapshot_sha256,status,stop_reason,
+              cursor_json,started_at,finished_at,continued_count,created_at,updated_at
+            )
+            SELECT
+              id,platform,search_snapshot_json,search_snapshot_sha256,
+              settings_snapshot_json,settings_snapshot_sha256,status,stop_reason,
+              cursor_json,started_at,finished_at,continued_count,created_at,updated_at
+            FROM collection_tasks
+            """
+        )
+        connection.execute("DROP TABLE collection_tasks")
+        connection.execute("ALTER TABLE collection_tasks_v13 RENAME TO collection_tasks")
+        connection.execute(
+            "CREATE UNIQUE INDEX idx_collection_tasks_one_active ON collection_tasks(platform) WHERE status IN ('pending','running')"
+        )
+
+        connection.execute(
+            """
+            CREATE TABLE jobs_v13 (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              platform TEXT NOT NULL CHECK(length(trim(platform)) > 0),
+              stable_job_id TEXT NOT NULL,
+              normalized_url TEXT CHECK(normalized_url IS NULL OR length(trim(normalized_url)) > 0),
+              title TEXT NOT NULL,
+              company TEXT NOT NULL,
+              current_detail_version_id INTEGER REFERENCES job_detail_versions(id) ON DELETE RESTRICT,
+              current_preparation_id INTEGER REFERENCES shared_jd_preparations(id) ON DELETE RESTRICT,
+              availability TEXT NOT NULL DEFAULT 'active' CHECK(availability IN ('active','paused','closed')),
+              ingest_mode TEXT NOT NULL DEFAULT 'connector' CHECK(ingest_mode IN ('connector','manual')),
+              dedup_fingerprint TEXT CHECK(dedup_fingerprint IS NULL OR length(trim(dedup_fingerprint)) > 0),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE(platform, stable_job_id)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs_v13(
+              id,platform,stable_job_id,normalized_url,title,company,
+              current_detail_version_id,current_preparation_id,availability,
+              ingest_mode,dedup_fingerprint,created_at,updated_at
+            )
+            SELECT
+              id,platform,stable_job_id,NULLIF(trim(normalized_url), ''),title,company,
+              current_detail_version_id,current_preparation_id,availability,
+              'connector',NULL,created_at,updated_at
+            FROM jobs
+            """
+        )
+        connection.execute("DROP TABLE jobs")
+        connection.execute("ALTER TABLE jobs_v13 RENAME TO jobs")
+        connection.execute(
+            "CREATE INDEX idx_jobs_dedup_fingerprint ON jobs(dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL"
+        )
+        connection.execute(JOBS_INGEST_MODE_TRIGGER_DDL)
+
+        connection.execute(
+            """
+            CREATE TABLE staged_jobs_v13 (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              platform TEXT NOT NULL CHECK(length(trim(platform)) > 0),
+              stable_job_id TEXT NOT NULL,
+              normalized_url TEXT CHECK(normalized_url IS NULL OR length(trim(normalized_url)) > 0),
+              current_card_json TEXT NOT NULL CHECK(json_valid(current_card_json)),
+              current_card_sha256 TEXT NOT NULL CHECK(length(current_card_sha256) = 64),
+              encounter_count INTEGER NOT NULL DEFAULT 0 CHECK(encounter_count >= 0),
+              formal_job_id INTEGER REFERENCES jobs(id) ON DELETE RESTRICT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE(platform, stable_job_id)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO staged_jobs_v13(
+              id,platform,stable_job_id,normalized_url,current_card_json,
+              current_card_sha256,encounter_count,formal_job_id,created_at,updated_at
+            )
+            SELECT
+              id,platform,stable_job_id,NULLIF(trim(normalized_url), ''),current_card_json,
+              current_card_sha256,encounter_count,formal_job_id,created_at,updated_at
+            FROM staged_jobs
+            """
+        )
+        connection.execute("DROP TABLE staged_jobs")
+        connection.execute("ALTER TABLE staged_jobs_v13 RENAME TO staged_jobs")
+
+        for statement in MODEL_USAGE_DAILY_DDL.split(";"):
+            sql = statement.strip()
+            if sql:
+                connection.execute(sql)
+
+        connection.execute("PRAGMA user_version = 13")
+        if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise DatabaseSchemaError("SCHEMA_FOREIGN_KEY_INVALID")
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()
+        if integrity is None or integrity[0] != "ok":
+            raise DatabaseSchemaError("SCHEMA_INTEGRITY_INVALID")
+        connection.execute("COMMIT")
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+    finally:
+        connection.execute("PRAGMA foreign_keys = ON")
+
+
+def _migrate_v13_to_v14(connection: sqlite3.Connection) -> None:
+    connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("ALTER TABLE jobs ADD COLUMN city TEXT")
+        connection.execute("ALTER TABLE jobs ADD COLUMN salary TEXT")
+        connection.execute(
+            "ALTER TABLE review_items ADD COLUMN jd_hard_gaps_json TEXT "
+            "CHECK(jd_hard_gaps_json IS NULL OR json_valid(jd_hard_gaps_json))"
+        )
+        connection.execute(
+            """
+            CREATE TABLE job_followup_status_versions_v14 (
+              seq INTEGER PRIMARY KEY AUTOINCREMENT,
+              job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+              status TEXT NOT NULL CHECK(status IN ('pending_contact','awaiting_reply','communicating','interviewable','interviewing','offer','rejected','hidden')),
+              previous_status TEXT CHECK(previous_status IS NULL OR previous_status IN ('pending_contact','awaiting_reply','communicating','interviewable','interviewing','offer','rejected','hidden')),
+              source TEXT NOT NULL CHECK(source IN ('manual','send')),
+              note TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL,
+              resume_version_id TEXT REFERENCES resume_versions(id) ON DELETE RESTRICT,
+              CHECK(status <> 'hidden' OR (previous_status IS NOT NULL AND previous_status <> 'hidden'))
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO job_followup_status_versions_v14(
+              seq,job_id,status,previous_status,source,note,created_at,resume_version_id
+            )
+            SELECT
+              seq,job_id,status,previous_status,source,note,created_at,NULL
+            FROM job_followup_status_versions
+            """
+        )
+        connection.execute("DROP TABLE job_followup_status_versions")
+        connection.execute("ALTER TABLE job_followup_status_versions_v14 RENAME TO job_followup_status_versions")
+        connection.execute("CREATE INDEX idx_followup_job_seq ON job_followup_status_versions(job_id,seq DESC)")
+
+        for statement in JOB_INTERVIEW_RECORDS_DDL.split(";"):
+            sql = statement.strip()
+            if sql:
+                connection.execute(sql)
+
+        connection.execute("PRAGMA user_version = 14")
+        if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise DatabaseSchemaError("SCHEMA_FOREIGN_KEY_INVALID")
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()
+        if integrity is None or integrity[0] != "ok":
+            raise DatabaseSchemaError("SCHEMA_INTEGRITY_INVALID")
+        connection.execute("COMMIT")
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+    finally:
+        connection.execute("PRAGMA foreign_keys = ON")
 
 
 def _insert_default_policy(connection: sqlite3.Connection) -> None:
@@ -438,6 +725,7 @@ def initialize_database(
                     sql = statement.strip()
                     if sql:
                         connection.execute(sql)
+                connection.execute(JOBS_INGEST_MODE_TRIGGER_DDL)
                 _insert_default_policy(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise DatabaseSchemaError("SCHEMA_FOREIGN_KEY_INVALID")
@@ -448,24 +736,33 @@ def initialize_database(
                 raise
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
             tables = _tables(connection)
-        elif version == 11 and tables == V11_TABLES:
-            try:
-                connection.execute("BEGIN IMMEDIATE")
-                for statement in V11_TO_V12_DDL.split(";"):
-                    sql = statement.strip()
-                    if sql:
-                        connection.execute(sql)
-                connection.execute("PRAGMA user_version = 12")
-                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
-                    raise DatabaseSchemaError("SCHEMA_FOREIGN_KEY_INVALID")
-                connection.execute("COMMIT")
-            except Exception:
-                if connection.in_transaction:
-                    connection.execute("ROLLBACK")
-                raise
-            version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-            tables = _tables(connection)
-        if version != SCHEMA_VERSION or tables != SCHEMA_TABLES:
+        else:
+            if version == 11 and tables == V11_TABLES:
+                try:
+                    connection.execute("BEGIN IMMEDIATE")
+                    for statement in V11_TO_V12_DDL.split(";"):
+                        sql = statement.strip()
+                        if sql:
+                            connection.execute(sql)
+                    connection.execute("PRAGMA user_version = 12")
+                    if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                        raise DatabaseSchemaError("SCHEMA_FOREIGN_KEY_INVALID")
+                    connection.execute("COMMIT")
+                except Exception:
+                    if connection.in_transaction:
+                        connection.execute("ROLLBACK")
+                    raise
+                version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+                tables = _tables(connection)
+            if version == 12 and tables == V12_TABLES:
+                _migrate_v12_to_v13(connection)
+                version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+                tables = _tables(connection)
+            if version == 13 and tables == V13_TABLES and V13_TRIGGERS.issubset(_triggers(connection)):
+                _migrate_v13_to_v14(connection)
+                version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+                tables = _tables(connection)
+        if version != SCHEMA_VERSION or tables != SCHEMA_TABLES or not V13_TRIGGERS.issubset(_triggers(connection)):
             raise DatabaseSchemaError("UNKNOWN_DATABASE_SCHEMA")
         if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
             raise DatabaseSchemaError("FOREIGN_KEYS_DISABLED")

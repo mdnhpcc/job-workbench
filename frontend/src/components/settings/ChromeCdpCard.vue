@@ -69,11 +69,34 @@ const liveCdpPort = computed(() => {
   return cdpConfig.value?.port ?? 9223
 })
 
+const osFamily = computed(() => cdpConfig.value?.os_family ?? 'windows')
+
+const shellLabel = computed(() => {
+  const provided = cdpConfig.value?.shell_label?.trim()
+  if (provided) return provided
+  if (osFamily.value === 'darwin') return '终端（Terminal）'
+  if (osFamily.value === 'linux') return '终端（Shell）'
+  return 'Windows PowerShell'
+})
+
+const launchCommandTitle = computed(() => {
+  if (osFamily.value === 'windows' && !cdpConfig.value?.shell_label?.includes('终端')) {
+    return 'PowerShell 专用 Chrome 启动命令'
+  }
+  return '终端专用 Chrome 启动命令'
+})
+
 const liveLaunchCommand = computed(() => {
   const port = liveCdpPort.value
   const template = cdpConfig.value?.launch_command
   if (template && /--remote-debugging-port=\d+/.test(template)) {
     return template.replace(/--remote-debugging-port=\d+/, `--remote-debugging-port=${port}`)
+  }
+  if (osFamily.value === 'darwin') {
+    return `'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --remote-debugging-port=${port} --user-data-dir=work/chrome-cdp-profile`
+  }
+  if (osFamily.value === 'linux') {
+    return `google-chrome --remote-debugging-port=${port} --user-data-dir=work/chrome-cdp-profile`
   }
   return `Start-Process chrome -ArgumentList '--remote-debugging-port=${port}', '--user-data-dir="work\\chrome-cdp-profile"'`
 })
@@ -219,13 +242,13 @@ onMounted(() => {
     />
     <div class="launch-hint">
       <div class="launch-hint-head">
-        <span>PowerShell 专用 Chrome 启动命令（端口 {{ liveCdpPort }}）</span>
+        <span>{{ launchCommandTitle }}（端口 {{ liveCdpPort }}）</span>
         <el-button size="small" @click="copyLaunchCommand">复制命令</el-button>
       </div>
       <code class="launch-code">{{ liveLaunchCommand }}</code>
       <ol class="launch-steps">
-        <li>点击右侧「复制命令」，打开 Windows PowerShell 粘贴并回车，启动专用 Chrome 窗口；</li>
-        <li>在弹出的专用 Chrome 中打开 BOSS 直聘网页版（https://www.zhipin.com）并完成登录，使用期间请保持该窗口开启，不要手动关闭；</li>
+        <li>点击右侧「复制命令」，打开 {{ shellLabel }} 粘贴并回车，启动专用 Chrome 窗口；</li>
+        <li>在弹出的专用 Chrome 中打开 BOSS 直聘网页版（https://www.zhipin.com）并完成登录，使用期间请保持该窗口开启，不要手动关闭；也可在同一窗口登录猎聘（https://www.liepin.com）、前程无忧（https://we.51job.com）、智联招聘（https://www.zhaopin.com）等平台；</li>
         <li>回到本页点击「测试连接」，显示连通后即可正常进行岗位采集、发送与回复监测。</li>
       </ol>
     </div>

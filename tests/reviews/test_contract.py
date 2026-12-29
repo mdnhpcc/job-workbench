@@ -284,3 +284,56 @@ def test_explicit_alternate_weekends_and_conditional_insurance_remain_supported(
     assert result.valid
     assert result.normalized["benefits"]["work_schedule"]["category"] == "alternate_weekends"
     assert result.normalized["benefits"]["social_insurance_housing_fund"]["category"] == "conditional"
+
+
+def test_jd_hard_gaps_and_extracted_meta_validation_in_full_and_strict_early_exit():
+    data = input_payload(0)
+    # 1. Valid jd_hard_gaps (dedup preserving order) + extracted_* (trimmed, empty -> None)
+    value = json.loads(valid_response(data))
+    value["jd_hard_gaps"] = ["  K8s 生产经验 ", "高并发调优", "K8s 生产经验"]
+    value["extracted_company"] = "  虚构星海科技  "
+    value["extracted_title"] = " Python 后端工程师 "
+    value["extracted_salary"] = "  "
+    value["extracted_city"] = None
+    ok = validate_review_response(json.dumps(value, ensure_ascii=False), data)
+    assert ok.valid
+    assert ok.normalized["jd_hard_gaps"] == ["K8s 生产经验", "高并发调优"]
+    assert ok.normalized["extracted_company"] == "虚构星海科技"
+    assert ok.normalized["extracted_title"] == "Python 后端工程师"
+    assert ok.normalized["extracted_salary"] is None
+    assert ok.normalized["extracted_city"] is None
+
+    # 2. Invalid jd_hard_gaps cases
+    for bad_gaps in ("not-a-list", None, ["a", "b", "c", "d"], [123], ["   "], ["x" * 33]):
+        bad = json.loads(valid_response(data))
+        bad["jd_hard_gaps"] = bad_gaps
+        res = validate_review_response(json.dumps(bad, ensure_ascii=False), data)
+        assert not res.valid and "INVALID_JD_HARD_GAPS" in res.error_codes
+
+    # 3. Invalid extracted_* cases
+    for field in ("extracted_company", "extracted_title", "extracted_salary", "extracted_city"):
+        expected_code = f"INVALID_{field.upper()}"
+        for bad_val in (True, 123, ["a"], {"a": 1}, "字" * 81):
+            bad = json.loads(valid_response(data))
+            bad[field] = bad_val
+            res = validate_review_response(json.dumps(bad, ensure_ascii=False), data)
+            assert not res.valid and expected_code in res.error_codes
+
+    # 4. early_exit strictly rejects jd_hard_gaps and extracted_* even when empty/null
+    for extra_key, extra_val in (
+        ("jd_hard_gaps", []),
+        ("jd_hard_gaps", ["缺少经验"]),
+        ("extracted_company", None),
+        ("extracted_title", "后端"),
+        ("extracted_salary", None),
+        ("extracted_city", "深圳"),
+    ):
+        early = {
+            "schema_version": "job-fit-review-v2",
+            "decision_type": "early_exit",
+            "early_exit_type": "empty_jd",
+            "early_exit_reason": "缺少职责与要求。",
+            extra_key: extra_val,
+        }
+        res = validate_review_response(json.dumps(early, ensure_ascii=False), data)
+        assert not res.valid and "EARLY_EXIT_FORBIDDEN_FIELDS" in res.error_codes

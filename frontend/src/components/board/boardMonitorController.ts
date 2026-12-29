@@ -11,10 +11,12 @@ import {
 
 export function createBoardMonitorController(hooks: {
   getSendMode: () => 'disabled' | 'fixture' | 'production'
+  getConnectorEnabled?: () => boolean
   clearError: () => void
   onRefreshBoard: () => Promise<void> | void
   onRefreshCounts: () => Promise<void> | void
 }) {
+  const isConnectorEnabled = () => (hooks.getConnectorEnabled ? hooks.getConnectorEnabled() : true)
   const sendingPolicy = ref<SendingPolicyResponse | null>(null)
   const monitorState = ref<ChatRepliesState | null>(null)
   const scanningReplies = ref(false)
@@ -27,6 +29,7 @@ export function createBoardMonitorController(hooks: {
   const monitorStatusText = computed(() => formatMonitorStatus(monitorState.value))
 
   async function init() {
+    if (!isConnectorEnabled()) return
     sendingPolicy.value = await getSendingPolicy().catch(() => null)
     const initialReplies = await getChatReplies().catch(() => null)
     if (!disposed && initialReplies) {
@@ -36,6 +39,7 @@ export function createBoardMonitorController(hooks: {
   }
 
   async function pollBackgroundState() {
+    if (!isConnectorEnabled()) return
     const [policyResp, repliesResp] = await Promise.all([
       getSendingPolicy().catch(() => null),
       getChatReplies().catch(() => null),
@@ -55,7 +59,7 @@ export function createBoardMonitorController(hooks: {
   }
 
   async function refreshReplies() {
-    if (hooks.getSendMode() === 'disabled' || scanningReplies.value) return
+    if (!isConnectorEnabled() || hooks.getSendMode() === 'disabled' || scanningReplies.value) return
     scanningReplies.value = true
     hooks.clearError()
     scanNotice.value = null
@@ -79,6 +83,13 @@ export function createBoardMonitorController(hooks: {
     }
   }
 
+  function reset() {
+    sendingPolicy.value = null
+    monitorState.value = null
+    scanNotice.value = null
+    lastObservedScanAt = undefined
+  }
+
   function dispose() {
     disposed = true
   }
@@ -94,7 +105,9 @@ export function createBoardMonitorController(hooks: {
     chatReplies,
     monitorStatusText,
     init,
+    pollBackgroundState,
     refreshReplies,
+    reset,
     dispose,
   }
 }

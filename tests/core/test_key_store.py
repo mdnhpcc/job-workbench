@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import uuid
 
 import pytest
@@ -49,6 +50,7 @@ def test_model_only_reader_and_status_do_not_call_provider(tmp_path):
     assert "sk-synthetic-private-2468" not in json.dumps(key_store.status())
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows icacls ACL integration test")
 def test_real_windows_acl_save_replace_delete():
     config = load_runtime_config()
     secrets = config.runtime_root / "acl-integration" / "secrets"

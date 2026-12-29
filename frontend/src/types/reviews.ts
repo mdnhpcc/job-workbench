@@ -68,6 +68,7 @@ export type ReviewOutput = {
   primary_reason?: string
   bottom_line_checks?: Array<{ id: string; rule?: string; status: 'hit' | 'clear' | 'unknown'; basis: string }>
   bonus_checks?: BonusCheck[]
+  jd_hard_gaps?: string[]
   benefits?: { work_schedule: { category: string; basis: string }; social_insurance_housing_fund: { category: string; basis: string } }
 }
 export type ReviewProjection = {
@@ -82,10 +83,18 @@ export type ReviewProjection = {
   eligible: boolean
   threshold: number
 }
+export type JobCapabilities = {
+  can_open_source_url: boolean
+  can_send_via_connector: boolean
+  can_monitor_chat: boolean
+}
 export type BoardItem = {
   review_item_id: number
   job_id: number
   job_ref: string
+  platform?: string
+  ingest_mode?: 'connector' | 'manual'
+  capabilities?: JobCapabilities
   title: string
   company: string
   city?: string
@@ -101,6 +110,7 @@ export type BoardItem = {
   note?: { job_id: number; content: string; updated_at: string } | null
   latest_greeting?: { id: string; text: string; review_status: 'ready' | 'needs_edit' } | null
   latest_resume_id?: string | null
+  interview_record_count?: number
 }
 export type BoardPage = { items: BoardItem[]; page: number; page_size: number; total: number; policy: Policy }
 export type ReviewRecordPage = {
@@ -152,6 +162,7 @@ export type ReviewItemDetail = {
     primary_reason?: string
     bottom_line_checks?: Array<{ rule: string; status: string; basis: string }>
     bonus_checks?: Array<{ rule: string; status: string; basis: string }>
+    jd_hard_gaps?: string[]
     benefits?: { work_schedule: { category: string; basis: string }; social_insurance_housing_fund: { category: string; basis: string } }
   }
   historical_projection?: ReviewProjection

@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from backend.materials.prompts import GREETING_OUTPUT_SCHEMA_VERSION, OUTPUT_SCHEMA_VERSION, PROMPT_READABLE_VERSION
 from backend.model_provider import DeepSeekJSONProvider, invoke_provider
+from backend.platforms import is_offline_fixture_job
 from backend.profiles.schemas import canonical_json
 
 
@@ -24,6 +25,7 @@ class MaterialInvocation:
     ref_id: str = ""
     attempt: int = 1
     stage: str = "material"
+    ingest_mode: str = ""
 
 
 class MaterialAdapter(Protocol):
@@ -60,8 +62,18 @@ class DisabledMaterialAdapter:
 class FixtureMaterialAdapter:
     """Deterministic offline adapter; accepts only explicit synthetic fixture jobs."""
     def generate(self, request: MaterialInvocation) -> str:
-        data=request.material_input; job=data["job"]
-        if not str(job["job_ref"]).startswith("fixture-") or "虚构" not in str(job["company"]): raise RuntimeError("FAKE_MATERIAL_FIXTURE_REQUIRED")
+        data = request.material_input
+        job = data["job"]
+        job_ref = str(job.get("job_ref") or "")
+        company = str(job.get("company") or "")
+        jd_text = str(job.get("jd_text") or "")
+        if not is_offline_fixture_job(
+            job_ref=job_ref,
+            company=company,
+            jd_text=jd_text,
+            ingest_mode=request.ingest_mode,
+        ):
+            raise RuntimeError("FAKE_MATERIAL_FIXTURE_REQUIRED")
         if request.stage == "greeting":
             entries = list(data.get("candidate_facts") or [])
             chosen = next(

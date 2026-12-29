@@ -201,3 +201,137 @@ def test_transition_to_rejected_and_restore_undo(tmp_path):
         assert row["previous_status"] == "awaiting_reply"
         assert row["source"] == "send"
         assert row["note"] == "监测到 HR 明确拒绝（已自动标记，可撤回）"
+
+
+def test_followup_resume_version_binding_validation_and_http_api(tmp_path, monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+    from backend.app import app
+    from backend.db import transaction
+
+    sender, jobs, items, _ = service(tmp_path, 2)
+    repo = sender.repository
+    job1, job2 = jobs[0], jobs[1]
+    resume1 = items[0]["resume_version_id"]
+    resume2 = items[1]["resume_version_id"]
+
+    # Disallowed target status (hidden, rejected, restore) rejects resume_version_id
+    with pytest.raises(SendConflict, match="RESUME_BINDING_NOT_ALLOWED_FOR_STATUS"):
+        repo.followup(job1, "hidden", 0, resume_version_id=resume1)
+
+    # Wrong job's resume or nonexistent resume rejected
+    with pytest.raises(SendConflict, match="RESUME_VERSION_INVALID_FOR_JOB"):
+        repo.followup(job1, "awaiting_reply", 0, resume_version_id=resume2)
+    with pytest.raises(SendConflict, match="RESUME_VERSION_INVALID_FOR_JOB"):
+        repo.followup(job1, "awaiting_reply", 0, resume_version_id="resume-does-not-exist")
+
+    # Valid binding on awaiting_reply -> surfaced in status_for_jobs
+    bound = repo.followup(job1, "awaiting_reply", 0, resume_version_id=resume1)
+    assert bound["status"] == "awaiting_reply"
+    assert bound["resume_version_id"] == resume1
+    assert repo.status_for_jobs([job1, job2])[job1]["resume_version_id"] == resume1
+    assert repo.status_for_jobs([job1, job2])[job2]["resume_version_id"] is None
+
+    # Rejected status cannot bind resume
+    with pytest.raises(SendConflict, match="RESUME_BINDING_NOT_ALLOWED_FOR_STATUS"):
+        repo.followup(job1, "rejected", bound["version_seq"], resume_version_id=resume1)
+
+    # Cleaned artifact resume cannot be bound
+    with transaction(repo.path) as cx:
+        raw_art = cx.execute("SELECT artifact_json FROM resume_versions WHERE id=?", (resume2,)).fetchone()[0]
+        art = json.loads(raw_art)
+        art["cleanup"] = {"status": "cleaned", "error": ""}
+        cx.execute("UPDATE resume_versions SET artifact_json=? WHERE id=?", (json.dumps(art), resume2))
+    with pytest.raises(SendConflict, match="RESUME_VERSION_INVALID_FOR_JOB"):
+        repo.followup(job2, "awaiting_reply", 0, resume_version_id=resume2)
+
+    # HTTP route round-trip (200 & 409)
+    monkeypatch.setattr(app.state, "send_service", sender, raising=False)
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
+    token = client.get("/api/session").json()["session_token"]
+
+    ok_res = client.post(
+        f"/api/sending/jobs/{job1}/followup",
+        headers={"X-Session-Token": token},
+        json={"status": "communicating", "expected_version_seq": bound["version_seq"], "resume_version_id": resume1},
+    )
+    assert ok_res.status_code == 200
+    assert ok_res.json()["resume_version_id"] == resume1
+
+    bad_res = client.post(
+        f"/api/sending/jobs/{job1}/followup",
+        headers={"X-Session-Token": token},
+        json={"status": "rejected", "expected_version_seq": ok_res.json()["version_seq"], "resume_version_id": resume1},
+    )
+    assert bad_res.status_code == 409
+    assert bad_res.json()["error"]["code"] == "RESUME_BINDING_NOT_ALLOWED_FOR_STATUS"
+
+
+def test_offer_followup_transitions_reject_shortcuts_and_no_interviewing(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend.app import app
+
+    sender, jobs, items, _ = service(tmp_path, 2)
+    repo = sender.repository
+    job1, job2 = jobs[0], jobs[1]
+    resume1 = items[0]["resume_version_id"]
+
+    # Cannot jump directly to offer from pending_contact, awaiting_reply, or communicating
+    with pytest.raises(SendConflict, match="FOLLOWUP_TRANSITION_INVALID"):
+        repo.followup(job1, "offer", 0)
+    v1 = repo.followup(job1, "awaiting_reply", 0)
+    with pytest.raises(SendConflict, match="FOLLOWUP_TRANSITION_INVALID"):
+        repo.followup(job1, "offer", v1["version_seq"])
+    v2 = repo.followup(job1, "communicating", v1["version_seq"])
+    with pytest.raises(SendConflict, match="FOLLOWUP_TRANSITION_INVALID"):
+        repo.followup(job1, "offer", v2["version_seq"])
+
+    # interviewing is not a supported transition
+    with pytest.raises(SendConflict, match="FOLLOWUP_TRANSITION_INVALID"):
+        repo.followup(job1, "interviewing", v2["version_seq"])
+
+    # interviewable -> offer succeeds; resume binding is not allowed on offer
+    v3 = repo.followup(job1, "interviewable", v2["version_seq"])
+    with pytest.raises(SendConflict, match="RESUME_BINDING_NOT_ALLOWED_FOR_STATUS"):
+        repo.followup(job1, "offer", v3["version_seq"], resume_version_id=resume1)
+
+    v4 = repo.followup(job1, "offer", v3["version_seq"])
+    assert v4["status"] == "offer" and v4["previous_status"] == "interviewable"
+
+    # offer -> restore returns to interviewable
+    v5 = repo.followup(job1, "restore", v4["version_seq"])
+    assert v5["status"] == "interviewable" and v5["previous_status"] == "offer"
+
+    # offer -> rejected -> restore returns to offer; offer -> hidden -> restore returns to offer
+    v6 = repo.followup(job1, "offer", v5["version_seq"])
+    v7 = repo.followup(job1, "rejected", v6["version_seq"])
+    assert v7["status"] == "rejected" and v7["previous_status"] == "offer"
+    v8 = repo.followup(job1, "restore", v7["version_seq"])
+    assert v8["status"] == "offer" and v8["previous_status"] == "rejected"
+
+    v9 = repo.followup(job1, "hidden", v8["version_seq"])
+    assert v9["status"] == "hidden" and v9["previous_status"] == "offer"
+    v10 = repo.followup(job1, "restore", v9["version_seq"])
+    assert v10["status"] == "offer" and v10["previous_status"] == "hidden"
+
+    # HTTP route accepts offer and rejects interviewing with 422
+    monkeypatch.setattr(app.state, "send_service", sender, raising=False)
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
+    token = client.get("/api/session").json()["session_token"]
+
+    j2_a = repo.followup(job2, "awaiting_reply", 0)
+    j2_i = repo.followup(job2, "interviewable", j2_a["version_seq"])
+    offer_resp = client.post(
+        f"/api/sending/jobs/{job2}/followup",
+        headers={"X-Session-Token": token},
+        json={"status": "offer", "expected_version_seq": j2_i["version_seq"]},
+    )
+    assert offer_resp.status_code == 200
+    assert offer_resp.json()["status"] == "offer"
+
+    interviewing_resp = client.post(
+        f"/api/sending/jobs/{job2}/followup",
+        headers={"X-Session-Token": token},
+        json={"status": "interviewing", "expected_version_seq": offer_resp.json()["version_seq"]},
+    )
+    assert interviewing_resp.status_code == 422

@@ -219,7 +219,7 @@ describe('confirmed candidate and fixed choices', () => {
     expect(html).toContain('data-label="求职偏好（待保存）"')
     expect(html).toContain('data-label="简历选择（待保存）"')
     expect(html).toContain('已完成事实资料，还需在「简历选择」页签确认显示数量并保存，才能在岗位看板生成定制简历。')
-    expect(html).not.toContain('前往简历选择')
+    expect(html).toContain('立即前往简历选择 →')
 
     // Ticking the checkbox in UI before clicking Save must NOT flip status or hide the alert
     vm.selection.value.display_counts_confirmed = true

@@ -187,3 +187,87 @@ def test_collection_runner_surfaces_node_environment_stop_reason(
     task = CollectionRunner(repo, PreparationService(repo.path)).run(task_id)
     assert task["status"] == "failed"
     assert task["stop_reason"] == err_code
+
+
+def test_verified_node_falls_back_to_portable_playwright_node_when_managed_and_system_absent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_manifest(tmp_path, path="work/environment/node/node-v24.21.0-win-x64/node.exe", sha256="a" * 64)
+    node_name = "node.exe" if native_cdp.os.name == "nt" else "node"
+    portable_node = tmp_path / "runtime" / "py" / "Lib" / "site-packages" / "playwright" / "driver" / node_name
+    portable_node.parent.mkdir(parents=True)
+    portable_node.write_bytes(b"portable-playwright-node-24")
+
+    monkeypatch.setattr(native_cdp, "_system_node_candidates", lambda *_a, **_kw: [])
+    monkeypatch.setattr(native_cdp, "_verify_system_node_binary", lambda p: p.resolve() == portable_node.resolve())
+
+    resolved = native_cdp.verified_node(tmp_path)
+    assert resolved == portable_node.resolve()
+
+
+def test_verified_node_fails_closed_on_tampered_managed_binary_even_with_portable_playwright_node(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    managed = tmp_path / "work" / "environment" / "node" / "node.exe"
+    managed.parent.mkdir(parents=True)
+    managed.write_bytes(b"tampered-managed-node")
+    _write_manifest(tmp_path, path="work/environment/node/node.exe", sha256="0" * 64)
+
+    node_name = "node.exe" if native_cdp.os.name == "nt" else "node"
+    portable_node = tmp_path / "runtime" / "py" / "Lib" / "site-packages" / "playwright" / "driver" / node_name
+    portable_node.parent.mkdir(parents=True)
+    portable_node.write_bytes(b"portable-playwright-node-24")
+
+    monkeypatch.setattr(native_cdp, "_system_node_candidates", lambda *_a, **_kw: [])
+    monkeypatch.setattr(native_cdp, "_verify_system_node_binary", lambda *_a, **_kw: True)
+
+    with pytest.raises(ValueError, match="NODE_HASH_MISMATCH"):
+        native_cdp.verified_node(tmp_path)
+
+
+def test_verified_node_prefers_compatible_system_node_over_portable_and_rejects_old_portable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_manifest(tmp_path, path="work/environment/node/node-v24.21.0-win-x64/node.exe", sha256="a" * 64)
+    node_name = "node.exe" if native_cdp.os.name == "nt" else "node"
+    sys_node = tmp_path / "external-sys-node.exe"
+    sys_node.write_bytes(b"sys-node-22")
+    portable_node = tmp_path / "runtime" / "py" / "Lib" / "site-packages" / "playwright" / "driver" / node_name
+    portable_node.parent.mkdir(parents=True)
+    portable_node.write_bytes(b"portable-node-24")
+
+    # 1. Compatible system Node takes priority over portable Playwright Node
+    monkeypatch.setattr(native_cdp, "_system_node_candidates", lambda *_a, **_kw: [sys_node])
+    monkeypatch.setattr(native_cdp, "_verify_system_node_binary", lambda *_a, **_kw: True)
+    assert native_cdp.verified_node(tmp_path) == sys_node
+
+    # 2. If system Node is incompatible (<22) and portable Node is compatible, falls back to portable
+    monkeypatch.setattr(native_cdp, "_verify_system_node_binary", lambda p: p.resolve() == portable_node.resolve())
+    assert native_cdp.verified_node(tmp_path) == portable_node.resolve()
+
+    # 3. If no system Node and portable Node fails >=22/WebSocket check -> NODE_VERSION_UNSUPPORTED
+    monkeypatch.setattr(native_cdp, "_system_node_candidates", lambda *_a, **_kw: [])
+    monkeypatch.setattr(native_cdp, "_verify_system_node_binary", lambda *_a, **_kw: False)
+    with pytest.raises(ValueError, match="NODE_VERSION_UNSUPPORTED"):
+        native_cdp.verified_node(tmp_path)
+
+
+def test_portable_playwright_node_candidates_never_includes_work_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node_name = "node.exe" if native_cdp.os.name == "nt" else "node"
+    managed_venv_py = tmp_path / "work" / "environment" / "venv" / "Scripts" / "python.exe"
+    managed_venv_py.parent.mkdir(parents=True)
+    managed_venv_py.write_bytes(b"py")
+    managed_pw_node = tmp_path / "work" / "environment" / "venv" / "Scripts" / "Lib" / "site-packages" / "playwright" / "driver" / node_name
+    managed_pw_node.parent.mkdir(parents=True)
+    managed_pw_node.write_bytes(b"managed-pw-node")
+
+    monkeypatch.setattr(native_cdp.sys, "executable", str(managed_venv_py))
+    candidates = native_cdp._portable_playwright_node_candidates(tmp_path)
+    assert managed_pw_node.resolve() not in candidates
+    assert candidates == []

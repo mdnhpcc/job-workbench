@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import sqlite3
 import threading
 import uuid
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from backend.materials.themes import DEFAULT_RESUME_THEME_ID, resolve_theme_id
 from backend.runtime_paths import guarded_child
 
 
@@ -293,3 +297,226 @@ class JobNotesStore:
             del notes[jid]
             self._write_notes(notes)
             return True
+
+
+def _has_boss_activity(db_path: Path | None) -> bool:
+    if db_path is None or not db_path.is_file():
+        return False
+    try:
+        uri = db_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2, isolation_level=None)) as cx:
+            cx.execute("PRAGMA query_only = ON")
+            for sql in (
+                "SELECT 1 FROM jobs WHERE platform='boss' AND ingest_mode='connector' LIMIT 1",
+                "SELECT 1 FROM collection_tasks WHERE platform='boss' LIMIT 1",
+                "SELECT 1 FROM send_tasks LIMIT 1",
+            ):
+                if cx.execute(sql).fetchone() is not None:
+                    return True
+    except sqlite3.Error:
+        return False
+    return False
+
+
+class WorkspaceModeStore:
+    """Thread-safe atomic JSON store for Pure / General Mode toggle (boss_connector_enabled)."""
+
+    def __init__(self, runtime_root: Path):
+        self.runtime_root = runtime_root
+        self.path = guarded_child(runtime_root, "workspace-mode.json")
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def detect_default(
+        *,
+        db_path: Path | None = None,
+        chrome_cdp_configured: bool = False,
+    ) -> dict[str, Any]:
+        if chrome_cdp_configured or _has_boss_activity(db_path):
+            return {
+                "boss_connector_enabled": True,
+                "source": "auto_detected",
+                "updated_at": "",
+            }
+        return {
+            "boss_connector_enabled": False,
+            "source": "default_pure",
+            "updated_at": "",
+        }
+
+    def read(
+        self,
+        *,
+        db_path: Path | None = None,
+        chrome_cdp_configured: bool = False,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self.path.is_file():
+                try:
+                    raw = json.loads(self.path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and type(raw.get("boss_connector_enabled")) is bool:
+                        return {
+                            "boss_connector_enabled": raw["boss_connector_enabled"],
+                            "source": "explicit",
+                            "updated_at": str(raw.get("updated_at") or "").strip(),
+                        }
+                except (OSError, ValueError, TypeError):
+                    pass
+        return self.detect_default(db_path=db_path, chrome_cdp_configured=chrome_cdp_configured)
+
+    def save(self, boss_connector_enabled: bool) -> dict[str, Any]:
+        if type(boss_connector_enabled) is not bool:
+            raise ValueError("INVALID_WORKSPACE_MODE")
+        updated_at = _now_text()
+        with self._lock:
+            _atomic_write_json(
+                self.path,
+                "workspace-mode",
+                {
+                    "schema": 1,
+                    "boss_connector_enabled": boss_connector_enabled,
+                    "updated_at": updated_at,
+                },
+            )
+            return {
+                "boss_connector_enabled": boss_connector_enabled,
+                "source": "explicit",
+                "updated_at": updated_at,
+            }
+
+
+DEFAULT_RESUME_FONT_SIZE_PX = 12.0
+DEFAULT_RESUME_LINE_HEIGHT = 1.42
+DEFAULT_RESUME_PAGE_MARGIN_MM = 11
+
+
+def _validate_resume_defaults(
+    *,
+    theme_id: Any,
+    font_size_px: Any,
+    line_height: Any,
+    page_margin_mm: Any,
+) -> dict[str, Any]:
+    if not isinstance(theme_id, str):
+        raise ValueError("INVALID_RESUME_THEME")
+    resolved_theme = resolve_theme_id(theme_id, strict=True)
+    if (
+        isinstance(font_size_px, bool)
+        or isinstance(line_height, bool)
+        or isinstance(page_margin_mm, bool)
+    ):
+        raise ValueError("INVALID_RESUME_DEFAULTS")
+    try:
+        font_val = round(float(font_size_px), 1)
+        leading_val = round(float(line_height), 2)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("INVALID_RESUME_DEFAULTS") from exc
+    if not math.isfinite(font_val) or not (11.0 <= font_val <= 15.0):
+        raise ValueError("INVALID_RESUME_DEFAULTS")
+    if not math.isfinite(leading_val) or not (1.22 <= leading_val <= 1.65):
+        raise ValueError("INVALID_RESUME_DEFAULTS")
+    if isinstance(page_margin_mm, float):
+        if not math.isfinite(page_margin_mm) or not page_margin_mm.is_integer():
+            raise ValueError("INVALID_RESUME_DEFAULTS")
+        margin_val = int(page_margin_mm)
+    elif isinstance(page_margin_mm, int):
+        margin_val = page_margin_mm
+    else:
+        raise ValueError("INVALID_RESUME_DEFAULTS")
+    if not (8 <= margin_val <= 22):
+        raise ValueError("INVALID_RESUME_DEFAULTS")
+    return {
+        "theme_id": resolved_theme,
+        "font_size_px": font_val,
+        "line_height": leading_val,
+        "page_margin_mm": margin_val,
+    }
+
+
+class ResumeDefaultsStore:
+    """Thread-safe atomic JSON store for global default resume theme and starting layout."""
+
+    def __init__(self, runtime_root: Path):
+        self.runtime_root = runtime_root
+        self.path = guarded_child(runtime_root, "resume-defaults.json")
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def defaults() -> dict[str, Any]:
+        return {
+            "theme_id": DEFAULT_RESUME_THEME_ID,
+            "font_size_px": DEFAULT_RESUME_FONT_SIZE_PX,
+            "line_height": DEFAULT_RESUME_LINE_HEIGHT,
+            "page_margin_mm": DEFAULT_RESUME_PAGE_MARGIN_MM,
+            "source": "default",
+            "updated_at": "",
+        }
+
+    def read(self) -> dict[str, Any]:
+        with self._lock:
+            if self.path.is_file():
+                try:
+                    raw = json.loads(self.path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        validated = _validate_resume_defaults(
+                            theme_id=raw.get("theme_id"),
+                            font_size_px=raw.get("font_size_px"),
+                            line_height=raw.get("line_height"),
+                            page_margin_mm=raw.get("page_margin_mm"),
+                        )
+                        return {
+                            **validated,
+                            "source": "saved",
+                            "updated_at": str(raw.get("updated_at") or "").strip(),
+                        }
+                except (OSError, ValueError, TypeError):
+                    pass
+        return self.defaults()
+
+    def save(
+        self,
+        *,
+        theme_id: str,
+        font_size_px: float,
+        line_height: float,
+        page_margin_mm: int,
+    ) -> dict[str, Any]:
+        validated = _validate_resume_defaults(
+            theme_id=theme_id,
+            font_size_px=font_size_px,
+            line_height=line_height,
+            page_margin_mm=page_margin_mm,
+        )
+        updated_at = _now_text()
+        with self._lock:
+            _atomic_write_json(
+                self.path,
+                "resume-defaults",
+                {
+                    "schema": 1,
+                    **validated,
+                    "updated_at": updated_at,
+                },
+            )
+            return {
+                **validated,
+                "source": "saved",
+                "updated_at": updated_at,
+            }
+
+    def reset(self) -> dict[str, Any]:
+        with self._lock:
+            if self.path.exists():
+                self.path.unlink()
+            return self.defaults()
+
+    def to_material_layout(self) -> dict[str, Any]:
+        current = self.read()
+        layout: dict[str, Any] = {
+            "font_size_px": current["font_size_px"],
+            "line_height": current["line_height"],
+            "page_margin_mm": current["page_margin_mm"],
+        }
+        if current["theme_id"] != DEFAULT_RESUME_THEME_ID:
+            layout["theme_id"] = current["theme_id"]
+        return layout

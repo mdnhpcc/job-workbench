@@ -1,7 +1,7 @@
 import type { SourceOrder } from '../../api/materials'
 import type { CandidateFacts, ResumeSectionKey, WorkSubprojectOrderMode } from '../../types/candidate'
 import { DEFAULT_SECTION_ORDER } from '../../types/candidate'
-import type { MaterialConfig, MaterialLayout, MaterialRequest, ResumeVersion } from '../../types/materials'
+import type { MaterialConfig, MaterialLayout, MaterialRequest, ResumeThemeId, ResumeVersion } from '../../types/materials'
 import { materialErrorLabel } from '../../utils/labels'
 
 export interface LayoutPreset {
@@ -21,12 +21,96 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
   { name: '舒展', layout: { font_size_px: 13.4, line_height: 1.52, page_margin_mm: 16 } },
 ]
 
+export const DEFAULT_RESUME_THEME_ID: ResumeThemeId = 'classic-blue'
+
+export interface ResumeThemeOption {
+  id: ResumeThemeId
+  name: string
+  badge: string
+  description: string
+  accent: string
+  surface: string
+  rule: string
+}
+
+export const RESUME_THEMES: ResumeThemeOption[] = [
+  {
+    id: 'classic-blue',
+    name: '经典商务蓝',
+    badge: '默认',
+    description: '原版复刻视觉规范，稳重通用，适合国企与传统大厂',
+    accent: '#1f4e79',
+    surface: '#eef3f8',
+    rule: '#1f4e79',
+  },
+  {
+    id: 'ink-compact',
+    name: '极简投行黑灰',
+    badge: '紧凑',
+    description: '高密度纯黑白灰排版，适合投行、量化与一页浓缩简历',
+    accent: '#111827',
+    surface: '#f4f4f5',
+    rule: '#d4d4d8',
+  },
+  {
+    id: 'modern-slate',
+    name: '现代产研青灰',
+    badge: '现代',
+    description: '左侧强调条与浅青灰底色，适合互联网产研与技术岗位',
+    accent: '#1b4e5e',
+    surface: '#f3f6f8',
+    rule: '#c9d8df',
+  },
+  {
+    id: 'executive-pine',
+    name: '雅致咨询墨绿',
+    badge: '舒展',
+    description: '留白充裕的双层线标题，适合咨询、管理与资深专家岗',
+    accent: '#1e4d3b',
+    surface: '#f6f8f7',
+    rule: '#cbd8d2',
+  },
+]
+
+const RESUME_THEME_ID_SET = new Set<string>(RESUME_THEMES.map(theme => theme.id))
+
+export const normalizeResumeThemeId = (value?: string | null): ResumeThemeId => {
+  const clean = (value ?? '').trim()
+  return RESUME_THEME_ID_SET.has(clean) ? (clean as ResumeThemeId) : DEFAULT_RESUME_THEME_ID
+}
+
+export const activeThemeForResume = (
+  resume: ResumeVersion | null,
+  material: MaterialRequest | null,
+): ResumeThemeId => {
+  const applied = resume?.artifact?.page_fit?.applied_layout
+  if (applied && typeof applied === 'object' && Object.keys(applied).length > 0) {
+    return normalizeResumeThemeId(applied.theme_id)
+  }
+  return normalizeResumeThemeId(material?.layout?.theme_id)
+}
+
 export interface WorkDisplayBlock {
   type: 'overview' | 'subproject'
   groupId: string | null
   title: string
   time: string
   items: Array<{ id: string; index: number }>
+}
+
+export interface FactProvenance {
+  factId: string
+  foundInMaster: boolean
+  sectionLabel: '项目经历' | '工作经历' | '专业技能' | '未知模块'
+  parentTitle: string
+  masterText: string
+  resumeText: string
+  exactMatch: boolean
+}
+
+export const formatShortFactId = (factId: string): string => {
+  const clean = String(factId ?? '')
+  return clean.length <= 14 ? clean : `${clean.slice(0, 10)}…`
 }
 
 export const activeLayoutForResume = (
@@ -37,10 +121,14 @@ export const activeLayoutForResume = (
   if (applied) return { ...applied }
   const req = material?.layout
   if (req && req.font_size_px != null && req.line_height != null && req.page_margin_mm != null) {
+    const cleanTheme = typeof req.theme_id === 'string' ? req.theme_id.trim() : ''
     return {
       font_size_px: req.font_size_px,
       line_height: req.line_height,
       page_margin_mm: req.page_margin_mm,
+      ...(cleanTheme && RESUME_THEME_ID_SET.has(cleanTheme)
+        ? { theme_id: normalizeResumeThemeId(cleanTheme) }
+        : {}),
     }
   }
   return { ...DEFAULT_LAYOUT }
@@ -259,6 +347,100 @@ export const resolveFactLabel = (facts: CandidateFacts | undefined, id: string):
   return id
 }
 
+const findResumeContentText = (resume: ResumeVersion | null, factId: string): string => {
+  const content = resume?.content
+  if (!content || typeof content !== 'object') return ''
+
+  const projects = Array.isArray(content.projects) ? content.projects : []
+  for (const project of projects) {
+    const items = Array.isArray((project as { content?: unknown[] })?.content)
+      ? (project as { content: Array<{ id?: unknown; text?: unknown }> }).content
+      : []
+    for (const item of items) {
+      if (item && item.id === factId) return typeof item.text === 'string' ? item.text : ''
+    }
+  }
+
+  const works = Array.isArray(content.work_experiences) ? content.work_experiences : []
+  for (const work of works) {
+    const items = Array.isArray((work as { content?: unknown[] })?.content)
+      ? (work as { content: Array<{ id?: unknown; text?: unknown }> }).content
+      : []
+    for (const item of items) {
+      if (item && item.id === factId) return typeof item.text === 'string' ? item.text : ''
+    }
+  }
+
+  const skills = Array.isArray(content.skills) ? content.skills : []
+  for (const skill of skills as Array<{ id?: unknown; text?: unknown }>) {
+    if (skill && skill.id === factId) return typeof skill.text === 'string' ? skill.text : ''
+  }
+
+  return ''
+}
+
+export const resolveFactProvenance = (
+  facts: CandidateFacts | undefined,
+  resume: ResumeVersion | null,
+  factId: string,
+): FactProvenance => {
+  const resumeText = findResumeContentText(resume, factId)
+  let foundInMaster = false
+  let sectionLabel: FactProvenance['sectionLabel'] = '未知模块'
+  let parentTitle = ''
+  let masterText = ''
+
+  if (facts) {
+    for (const project of facts.projects) {
+      const matched = project.content.find(item => item.id === factId)
+      if (matched) {
+        foundInMaster = true
+        sectionLabel = '项目经历'
+        parentTitle = project.name
+        masterText = matched.text
+        break
+      }
+    }
+
+    if (!foundInMaster) {
+      for (const work of facts.work_experiences) {
+        const matched = work.content.find(item => item.id === factId)
+        if (matched) {
+          foundInMaster = true
+          sectionLabel = '工作经历'
+          const baseTitle = `${work.company} · ${work.position}`
+          const subGroup = matched.group_id
+            ? (work.groups ?? []).find(group => group.id === matched.group_id && group.title_kind === 'content')
+            : undefined
+          parentTitle = subGroup ? `${baseTitle} / ${subGroup.title}` : baseTitle
+          masterText = matched.text
+          break
+        }
+      }
+    }
+
+    if (!foundInMaster) {
+      const skill = facts.skills.find(item => item.id === factId)
+      if (skill) {
+        foundInMaster = true
+        sectionLabel = '专业技能'
+        parentTitle = '专业技能'
+        masterText = skill.text
+      }
+    }
+  }
+
+  return {
+    factId,
+    foundInMaster,
+    sectionLabel,
+    parentTitle,
+    masterText,
+    resumeText,
+    exactMatch: foundInMaster && resumeText.length > 0 && masterText === resumeText,
+  }
+}
+
 export const resolveModelAvailable = (config: MaterialConfig | null): boolean =>
   config?.mode === 'fixture' || (config?.mode === 'production' && config.real_model_authorized === true)
 
@@ -286,7 +468,8 @@ export const isLocalReflowActive = (requests: MaterialRequest[]): boolean => {
 export const latestReflowFailureMessage = (requests: MaterialRequest[]): string => {
   const latest = requests[0]
   if (!latest || latest.mode !== 'local_reflow' || latest.status !== 'failed') return ''
-  return materialErrorLabel(latest.error_code || 'LOCAL_REFLOW_FAILED')
+  const mapped = materialErrorLabel(latest.error_code || 'LOCAL_REFLOW_FAILED')
+  return mapped && mapped !== 'LOCAL_REFLOW_FAILED' ? mapped : '本地排版重排失败，请调整参数或稍后重试。'
 }
 
 export const cloneSourceOrder = (order: SourceOrder): SourceOrder => ({

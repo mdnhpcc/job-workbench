@@ -2,13 +2,114 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from backend.platforms import is_placeholder_company, is_placeholder_title
 from backend.reviews.prompts import INPUT_SCHEMA_VERSION
 
 
 SHANGHAI = timezone(timedelta(hours=8))
+
+_CONTACT_BASIC_INFO_LABELS = frozenset(
+    {
+        "手机",
+        "手机号",
+        "手机号码",
+        "电话",
+        "电话号码",
+        "联系电话",
+        "联系方式",
+        "邮箱",
+        "电子邮箱",
+        "邮箱地址",
+        "微信",
+        "微信号",
+        "wechat",
+        "wx",
+        "phone",
+        "mobile",
+        "tel",
+        "telephone",
+        "email",
+        "e-mail",
+        "mail",
+        "qq",
+        "qq号",
+    }
+)
+_GENERIC_BASIC_INFO_LABELS = frozenset({"信息", "基本信息", "个人信息", "原文"})
+_PURE_PHONE_RE = re.compile(r"^(?:\+?86[\s\-]?)?1[3-9]\d(?:[\s\-]?\d{4}){2}$")
+_PURE_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+_LABELED_CONTACT_PREFIX_RE = re.compile(
+    r"^(?:手机(?:号|号码)?|电话(?:号码)?|联系电话|联系方式|邮箱|电子邮箱|邮箱地址|email|e-mail|mail|微信(?:号)?|wechat|wx|phone|mobile|tel|telephone|qq号?)\s*:\s*(.+)$",
+    re.I,
+)
+_URL_RE = re.compile(r"https?://", re.I)
+_MISSING_META_PLACEHOLDERS = frozenset({"unknown", "待识别", "未识别", "未知", "暂无"})
+_MISSING_CITY_PLACEHOLDERS = _MISSING_META_PLACEHOLDERS | frozenset({"待识别城市"})
+_MISSING_SALARY_PLACEHOLDERS = _MISSING_META_PLACEHOLDERS | frozenset({"待识别薪资"})
+
+
+def _is_pure_contact_segment(segment: str) -> bool:
+    if not segment or _URL_RE.search(segment):
+        return False
+    if _PURE_PHONE_RE.fullmatch(segment) or _PURE_EMAIL_RE.fullmatch(segment):
+        return True
+    matched = _LABELED_CONTACT_PREFIX_RE.fullmatch(segment)
+    if not matched:
+        return False
+    value = matched.group(1).strip()
+    if not value:
+        return False
+    return bool(
+        _PURE_PHONE_RE.fullmatch(value)
+        or _PURE_EMAIL_RE.fullmatch(value)
+        or not re.search(r"\s", value)
+    )
+
+
+def is_contact_basic_info(item: dict[str, Any]) -> bool:
+    """Return True iff a basic_info entry is strictly a contact field (phone/email/wechat/QQ) safe to omit from LLM inputs."""
+    if not isinstance(item, dict):
+        return False
+    norm_label = unicodedata.normalize("NFKC", str(item.get("label") or "")).strip().lower().rstrip(":").strip()
+    if norm_label in _CONTACT_BASIC_INFO_LABELS:
+        return True
+    if norm_label and norm_label not in _GENERIC_BASIC_INFO_LABELS:
+        return False
+    norm_text = unicodedata.normalize("NFKC", str(item.get("text") or "")).strip()
+    if not norm_text:
+        return False
+    parts = [part.strip() for part in re.split(r"\s*[|｜;；]\s*", norm_text) if part.strip()]
+    return bool(parts) and all(_is_pure_contact_segment(part) for part in parts)
+
+
+def _is_missing_meta_field(field: str, value: Any) -> bool:
+    cleaned = str(value or "").strip()
+    lower = cleaned.lower()
+    if field == "company":
+        return is_placeholder_company(cleaned) or lower in _MISSING_META_PLACEHOLDERS
+    if field == "title":
+        return is_placeholder_title(cleaned) or lower in _MISSING_META_PLACEHOLDERS
+    if field == "city":
+        return not cleaned or lower in _MISSING_CITY_PLACEHOLDERS
+    if field == "salary":
+        return not cleaned or lower in _MISSING_SALARY_PLACEHOLDERS
+    return not cleaned
+
+
+def compute_missing_meta(job: dict[str, Any], job_meta: dict[str, Any]) -> list[str]:
+    """Return missing/placeholder metadata field names in canonical order ['company', 'title', 'city', 'salary']."""
+    candidates = (
+        ("company", job.get("company")),
+        ("title", job.get("title")),
+        ("city", job_meta.get("city")),
+        ("salary", job_meta.get("salary")),
+    )
+    return [field for field, val in candidates if _is_missing_meta_field(field, val)]
 
 
 def canonical_json(value: object) -> str:
@@ -35,7 +136,10 @@ def candidate_fact_entries(payload: dict[str, Any]) -> list[dict[str, str]]:
         ("skills", "S"),
     )
     for section, prefix in prefixes:
-        for idx, item in enumerate(payload.get(section, []), start=1):
+        raw_items = payload.get(section, [])
+        if section == "basic_info":
+            raw_items = [item for item in raw_items if not is_contact_basic_info(item)]
+        for idx, item in enumerate(raw_items, start=1):
             label = str(item.get("label") or "")
             text = str(item.get("text") or "")
             entries.append({"id": f"{prefix}{idx}", "kind": section, "text": f"{label}：{text}" if label else text})
@@ -143,8 +247,8 @@ def build_review_input(
             "jd_text": "\n".join(jd_sections),
         },
         "job_meta": {
-            "city": str(preparation.get("city") or "unknown"),
-            "salary": str(preparation.get("salary") or "unknown"),
+            "city": str(preparation.get("city") or job.get("city") or "unknown"),
+            "salary": str(preparation.get("salary") or job.get("salary") or "unknown"),
         },
     }
 
@@ -153,6 +257,16 @@ def build_model_payload(review_input: dict[str, Any]) -> dict[str, Any]:
     """Assemble layers 2 -> 3 -> 4 in strict static-to-dynamic order without private city/salary."""
     prefs = review_input.get("preferences") or {}
     job = review_input.get("job") or {}
+    job_meta = review_input.get("job_meta") or {}
+    job_payload: dict[str, Any] = {
+        "title": job.get("title", ""),
+        "company": job.get("company", ""),
+        "employment_type": job.get("employment_type", ""),
+        "jd_text": job.get("jd_text", ""),
+    }
+    missing_fields = compute_missing_meta(job, job_meta)
+    if missing_fields:
+        job_payload["missing_meta"] = missing_fields
     return {
         "candidate_facts": review_input.get("candidate_facts", []),
         "preferences": {
@@ -163,12 +277,7 @@ def build_model_payload(review_input: dict[str, Any]) -> dict[str, Any]:
             "bonus_preferences": prefs.get("bonus_preferences", []),
             "current_year_month": prefs.get("current_year_month", ""),
         },
-        "job": {
-            "title": job.get("title", ""),
-            "company": job.get("company", ""),
-            "employment_type": job.get("employment_type", ""),
-            "jd_text": job.get("jd_text", ""),
-        },
+        "job": job_payload,
     }
 
 

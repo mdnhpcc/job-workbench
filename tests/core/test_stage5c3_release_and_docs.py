@@ -26,6 +26,8 @@ SCREENSHOT_FILES = (
     "docs/screenshots/04-review-detail.png",
     "docs/screenshots/05-candidate-facts.png",
     "docs/screenshots/06-mock-interview.png",
+    "docs/screenshots/07-diagnostics.png",
+    "docs/screenshots/08-interview-records.png",
 )
 
 DEMO_GIF_FILE = "docs/screenshots/demo-workflow.gif"

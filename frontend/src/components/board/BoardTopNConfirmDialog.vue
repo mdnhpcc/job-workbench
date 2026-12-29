@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { ElAlert, ElButton, ElDialog, ElTag } from 'element-plus'
 import type { SendingPolicyResponse } from '../../api/settings'
+import { platformLabel } from '../../utils/labels'
 import { boardSortLabel } from './boardHelpers'
 import { hasReadyGreeting, type TopNPreview } from './boardTopN'
 
@@ -28,7 +29,12 @@ const dialogTitle = computed(() => {
 
 const searchSummary = computed(() => {
   const trimmed = props.preview?.search.trim() ?? ''
-  return trimmed ? `关键词「${trimmed}」` : '全部待沟通岗位'
+  const plat = props.preview?.platform?.trim() ?? ''
+  const platText = plat && plat !== 'all' ? platformLabel(plat) : ''
+  if (trimmed && platText) return `平台「${platText}」 · 关键词「${trimmed}」`
+  if (platText) return `平台「${platText}」`
+  if (trimmed) return `关键词「${trimmed}」`
+  return '全部待沟通岗位'
 })
 
 const sortSummary = computed(() => (props.preview ? boardSortLabel(props.preview.sort) : ''))
@@ -47,6 +53,9 @@ const shortfallAlertTitle = computed(() => {
 const sendSkipSummary = computed(() => {
   if (!props.preview || props.preview.kind !== 'send') return ''
   const parts: string[] = []
+  if (props.preview.skippedUnsupportedCount > 0) {
+    parts.push(`跳过 ${props.preview.skippedUnsupportedCount} 岗暂不支持连接器发送`)
+  }
   if (props.preview.skippedNoGreetingCount > 0) {
     parts.push(`跳过 ${props.preview.skippedNoGreetingCount} 岗未备好可用招呼语`)
   }

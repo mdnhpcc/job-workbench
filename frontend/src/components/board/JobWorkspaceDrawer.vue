@@ -4,21 +4,28 @@ import { ElAlert, ElButton, ElDrawer, ElInput, ElMessage, ElTabPane, ElTabs, ElT
 import { saveJobNote, type JobNote } from '../../api/settings'
 import { formatDateTime } from '../../utils/labels'
 import MaterialPanel from '../materials/MaterialPanel.vue'
+import InterviewArchivePanel from '../materials/InterviewArchivePanel.vue'
 import MockInterviewPanel from '../materials/MockInterviewPanel.vue'
 import ApprovalPanel from '../sending/ApprovalPanel.vue'
+import { resolveJobCapabilities } from './boardHelpers'
 import type { BoardItem } from '../../types/reviews'
-import type { ApprovalItem, Followup } from '../../types/sending'
+import type { ApprovalItem, Followup, FollowupStatus } from '../../types/sending'
 
-export type WorkspaceTab = 'materials' | 'approval' | 'interview'
+export type WorkspaceTab = 'materials' | 'approval' | 'interview' | 'interview_archive'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   modelValue: boolean
   job: (BoardItem & { followup: Followup }) | null
   activeTab: WorkspaceTab
   batchRequestId?: string
   refreshTick?: number
   approvedItem?: ApprovalItem | null
-}>()
+  bossConnectorEnabled?: boolean
+  changingFollowup?: boolean
+}>(), {
+  bossConnectorEnabled: true,
+  changingFollowup: false,
+})
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -27,12 +34,27 @@ const emit = defineEmits<{
   selection: [jobId: number, item: ApprovalItem | null]
   sent: []
   'note-updated': [jobId: number, note: JobNote | null]
+  'change-status': [item: BoardItem & { followup: Followup }, status: FollowupStatus]
 }>()
+
+const showApprovalTab = computed(() =>
+  Boolean(props.bossConnectorEnabled && props.job && resolveJobCapabilities(props.job).can_send_via_connector),
+)
 
 const tabModel = computed<WorkspaceTab>({
   get: () => props.activeTab,
   set: value => emit('update:activeTab', value),
 })
+
+watch(
+  () => [showApprovalTab.value, props.activeTab, props.job?.job_id] as const,
+  ([canApprove, currentTab]) => {
+    if (!canApprove && currentTab === 'approval') {
+      emit('update:activeTab', 'materials')
+    }
+  },
+  { immediate: true },
+)
 
 const editingNote = ref(false)
 const noteDraft = ref('')
@@ -102,15 +124,27 @@ function handleSelection(item: ApprovalItem | null) {
           <strong class="drawer-title">{{ job.title }}</strong>
           <span class="drawer-company">{{ job.company }} · 岗位 #{{ job.job_id }}</span>
         </div>
-        <el-tag
-          v-if="job.projection.final_score !== null"
-          type="primary"
-          effect="light"
-          class="score-pill tabular-nums"
-        >
-          总分 {{ job.projection.final_score }}
-        </el-tag>
-        <el-tag v-else type="warning" effect="light">预筛淘汰</el-tag>
+        <div class="drawer-header-actions">
+          <el-button
+            v-if="!showApprovalTab && job.followup.status === 'pending_contact'"
+            size="small"
+            type="primary"
+            plain
+            :disabled="changingFollowup"
+            @click="emit('change-status', job, 'awaiting_reply')"
+          >
+            标记已投递
+          </el-button>
+          <el-tag
+            v-if="job.projection.final_score !== null"
+            type="primary"
+            effect="light"
+            class="score-pill tabular-nums"
+          >
+            总分 {{ job.projection.final_score }}
+          </el-tag>
+          <el-tag v-else type="warning" effect="light">预筛淘汰</el-tag>
+        </div>
       </div>
     </template>
 
@@ -166,6 +200,14 @@ function handleSelection(item: ApprovalItem | null) {
       </div>
     </div>
 
+    <el-alert
+      v-if="job && !resolveJobCapabilities(job).can_send_via_connector"
+      type="info"
+      :closable="false"
+      class="drawer-readonly-hint"
+      title="当前为只读/手动投递岗位：请在「定制简历与招呼语」复制材料后前往原岗位页面人工投递，完成后点击右上角「标记已投递」推进跟进状态。"
+    />
+
     <el-tabs v-if="job" v-model="tabModel" class="workspace-tabs">
       <el-tab-pane label="定制简历与招呼语" name="materials">
         <MaterialPanel
@@ -177,9 +219,10 @@ function handleSelection(item: ApprovalItem | null) {
           @updated="handleUpdated"
         />
       </el-tab-pane>
-      <el-tab-pane label="审核并确认发送" name="approval">
+      <el-tab-pane v-if="showApprovalTab" label="审核并确认发送" name="approval">
         <ApprovalPanel
           embedded
+          :can-send-via-connector="resolveJobCapabilities(job).can_send_via_connector"
           :initial-selected="Boolean(approvedItem)"
           :job-id="job.job_id"
           :company="job.company"
@@ -192,7 +235,21 @@ function handleSelection(item: ApprovalItem | null) {
         />
       </el-tab-pane>
       <el-tab-pane label="模拟面试" name="interview">
-        <MockInterviewPanel embedded :job-id="job.job_id" />
+        <MockInterviewPanel
+          embedded
+          :job-id="job.job_id"
+          :open="modelValue && activeTab === 'interview'"
+          :refresh-key="refreshTick"
+        />
+      </el-tab-pane>
+      <el-tab-pane label="面试档案" name="interview_archive">
+        <InterviewArchivePanel
+          :job-id="job.job_id"
+          :open="modelValue && activeTab === 'interview_archive'"
+          :refresh-key="refreshTick"
+          @updated="handleUpdated"
+          @go-mock-interview="emit('update:activeTab', 'interview')"
+        />
       </el-tab-pane>
     </el-tabs>
   </el-drawer>
@@ -224,8 +281,18 @@ function handleSelection(item: ApprovalItem | null) {
   color: #64748b;
 }
 
+.drawer-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .score-pill {
   font-weight: 600;
+}
+
+.drawer-readonly-hint {
+  margin-bottom: 10px;
 }
 
 .workspace-tabs :deep(.el-tabs__content) {

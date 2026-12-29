@@ -90,7 +90,9 @@ describe('material model configuration, workspace dialog, reflow controls, and P
 
     expect(workspaceSource).toContain('width="min(1280px, 95vw)"')
     expect(workspaceSource).toContain("const margin = ref(11)")
-    expect(workspaceSource).toContain("layoutMode = ref<'stacked' | 'side-by-side'>('stacked')")
+    expect(workspaceSource).toContain("const LAYOUT_MODE_KEY = 'jw:resume-workspace:layout-mode'")
+    expect(workspaceSource).toContain("typeof window !== 'undefined' && window.innerWidth >= 1100 ? 'side-by-side' : 'stacked'")
+    expect(workspaceSource).toContain("const layoutMode = ref<'stacked' | 'side-by-side'>(resolveInitialLayoutMode())")
     expect(workspaceSource).toContain('切换为左右分栏')
     expect(workspaceSource).toContain('切换为上下排布')
     expect(workspaceSource).toContain('导出 PDF')

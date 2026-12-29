@@ -1,16 +1,78 @@
 <script setup lang="ts">
 import { ElConfigProvider, ElMenu, ElMenuItem } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { routes } from './router'
 import BossActivityBar from './components/BossActivityBar.vue'
+import ManualJobPasteDialog from './components/collection/ManualJobPasteDialog.vue'
+import SandboxBanner from './components/SandboxBanner.vue'
+import { SANDBOX_STATE_EVENT, getSandboxStatus, type SandboxStatus } from './api/sandbox'
+import { WORKSPACE_MODE_EVENT, getWorkspaceMode } from './api/settings'
+import { OPEN_MANUAL_PASTE_EVENT } from './utils/manualPasteEvents'
 
 const route = useRoute()
 const router = useRouter()
 const navigationRoutes = routes.filter(item => item.meta?.title)
 const currentTitle = computed(() => String(route.meta.title ?? '求职工作台'))
 const currentSubtitle = computed(() => String(route.meta.subtitle ?? ''))
+const bossConnectorEnabled = ref(true)
+const workspaceModeReady = ref(false)
+const pasteDialogOpen = ref(false)
+const sandboxStatus = ref<SandboxStatus | null>(null)
+const sandboxViewKey = ref(0)
+
+function handleWorkspaceModeChanged(event: Event) {
+  const detail = (event as CustomEvent<{ boss_connector_enabled?: boolean }>).detail
+  if (typeof detail?.boss_connector_enabled === 'boolean') {
+    bossConnectorEnabled.value = detail.boss_connector_enabled
+  }
+}
+
+async function handleSandboxStateChanged(event: Event) {
+  const detail = (event as CustomEvent<SandboxStatus>).detail
+  if (detail && typeof detail.active === 'boolean') {
+    sandboxStatus.value = detail
+  } else {
+    sandboxStatus.value = await getSandboxStatus().catch(() => null)
+  }
+  const mode = await getWorkspaceMode().catch(() => null)
+  if (mode && typeof mode.boss_connector_enabled === 'boolean') {
+    bossConnectorEnabled.value = mode.boss_connector_enabled
+  }
+  sandboxViewKey.value += 1
+}
+
+function handleOpenManualPaste() {
+  pasteDialogOpen.value = true
+}
+
+onMounted(async () => {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(WORKSPACE_MODE_EVENT, handleWorkspaceModeChanged)
+    window.addEventListener(SANDBOX_STATE_EVENT, handleSandboxStateChanged)
+    window.addEventListener(OPEN_MANUAL_PASTE_EVENT, handleOpenManualPaste)
+  }
+  const [mode, sbStatus] = await Promise.all([
+    getWorkspaceMode().catch(() => null),
+    getSandboxStatus().catch(() => null),
+  ])
+  if (mode && typeof mode.boss_connector_enabled === 'boolean') {
+    bossConnectorEnabled.value = mode.boss_connector_enabled
+  }
+  if (sbStatus && typeof sbStatus.active === 'boolean') {
+    sandboxStatus.value = sbStatus
+  }
+  workspaceModeReady.value = true
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener(WORKSPACE_MODE_EVENT, handleWorkspaceModeChanged)
+    window.removeEventListener(SANDBOX_STATE_EVENT, handleSandboxStateChanged)
+    window.removeEventListener(OPEN_MANUAL_PASTE_EVENT, handleOpenManualPaste)
+  }
+})
 </script>
 
 <template>
@@ -103,6 +165,19 @@ const currentSubtitle = computed(() => String(route.meta.subtitle ?? ''))
               <rect x="17" y="4" width="4" height="14" rx="1.5" />
             </svg>
             <svg
+              v-else-if="item.path === '/diagnostics'"
+              class="nav-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="22 12 18 12 15 20 9 4 6 12 2 12" />
+            </svg>
+            <svg
               v-else
               class="nav-icon"
               viewBox="0 0 24 24"
@@ -140,15 +215,17 @@ const currentSubtitle = computed(() => String(route.meta.subtitle ?? ''))
         </a>
       </aside>
       <section class="workspace-shell">
+        <SandboxBanner :status="sandboxStatus" />
         <header class="statusbar">
           <div class="topbar-title-group">
             <strong>{{ currentTitle }}</strong>
             <small v-if="currentSubtitle" class="topbar-subtitle">{{ currentSubtitle }}</small>
           </div>
-          <BossActivityBar />
+          <BossActivityBar v-if="workspaceModeReady && bossConnectorEnabled" :key="sandboxViewKey" />
         </header>
-        <main class="main"><router-view /></main>
+        <main class="main"><router-view :key="sandboxViewKey" /></main>
       </section>
     </div>
+    <ManualJobPasteDialog v-model="pasteDialogOpen" />
   </el-config-provider>
 </template>

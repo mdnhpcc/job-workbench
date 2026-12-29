@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.exceptions import RequestValidationError
@@ -9,6 +9,7 @@ from starlette.responses import JSONResponse
 
 from backend.local_security import ApiProblem
 from backend.materials.presentation import render_master_preview_html
+from backend.materials.themes import DEFAULT_RESUME_THEME_ID, ResumeThemeId
 from backend.profiles.imports import ImportFailure
 from backend.profiles.limits import MAX_HEADER_EXTRA_FIELDS, MAX_MANUAL_WORK_ITEMS
 from backend.profiles.repository import StorageIntegrityError, VersionConflict
@@ -44,6 +45,7 @@ class ImportResolution(StrictModel):
 
 class MasterPreviewRequest(StrictModel):
     payload: CandidateFacts
+    theme_id: ResumeThemeId | None = None
 
 
 class FactSaveRequest(StrictModel):
@@ -68,7 +70,7 @@ _FACT_FIELDS = {
     "position": "职位", "title": "分组标题", "title_kind": "标题类型", "group_id": "所属分组",
     "source": "来源关联", "kind": "来源类型", "locator": "来源位置",
     "show_in_header": "展示到简历抬头", "tech_stack": "技术栈", "work_section_title": "工作板块标题",
-    "section_order": "模块顺序",
+    "section_order": "模块顺序", "theme_id": "简历模板",
     "presentation": "排版关联", "runs": "样式段", "start": "起点", "end": "终点",
     "font": "字体", "color": "颜色", "text_sha256": "文字校验值",
     "source_document": "PDF原稿关联", "document_id": "原稿标识", "source_sha256": "原稿校验值",
@@ -317,8 +319,25 @@ def import_preview(body: ImportPreviewRequest, request: Request):
 
 
 @router.post("/facts/preview")
-def preview_facts(body: MasterPreviewRequest):
-    return {"html": render_master_preview_html(body.payload.model_dump(mode="json"))}
+def preview_facts(body: MasterPreviewRequest, request: Request):
+    defaults_store = getattr(request.app.state, "resume_defaults_store", None)
+    defaults = defaults_store.read() if defaults_store is not None else None
+    effective_theme_id = body.theme_id or (defaults["theme_id"] if defaults is not None else DEFAULT_RESUME_THEME_ID)
+    layout: dict[str, Any] | None = None
+    if defaults is not None and (defaults.get("source") == "saved" or effective_theme_id != DEFAULT_RESUME_THEME_ID):
+        layout = {
+            "font_size_px": defaults["font_size_px"],
+            "line_height": defaults["line_height"],
+            "page_margin_mm": defaults["page_margin_mm"],
+        }
+    return {
+        "html": render_master_preview_html(
+            body.payload.model_dump(mode="json"),
+            theme_id=effective_theme_id,
+            layout=layout,
+        ),
+        "theme_id": effective_theme_id,
+    }
 
 
 @router.post("/facts")

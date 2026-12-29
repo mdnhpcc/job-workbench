@@ -291,6 +291,7 @@ describe('boardTopN helpers, cross-page collection, and controller', () => {
         boardTotal: 1,
         scannedCount: 1,
         items: [],
+        skippedUnsupportedCount: 0,
         skippedNoGreetingCount: 1,
         skippedActiveTaskCount: 0,
       }),
@@ -437,5 +438,61 @@ describe('boardTopN helpers, cross-page collection, and controller', () => {
     await sendPromise
     expect(ctrl.dialogOpen.value).toBe(false)
     expect(notifyInfo).not.toHaveBeenCalled()
+  })
+
+  it('skips jobs whose capabilities disallow connector sending, counts skippedUnsupportedCount, and preserves legacy fixtures without capabilities', async () => {
+    const page1 = [
+      makeJob(301, {
+        platform: 'liepin',
+        ingest_mode: 'manual',
+        capabilities: {
+          can_open_source_url: true,
+          can_send_via_connector: false,
+          can_monitor_chat: false,
+        },
+        latest_greeting: { id: 'g301', text: '猎聘岗位招呼语', review_status: 'ready' },
+      }),
+      makeJob(302, {
+        platform: 'manual',
+        ingest_mode: 'manual',
+        detail_url: '',
+        capabilities: {
+          can_open_source_url: false,
+          can_send_via_connector: false,
+          can_monitor_chat: false,
+        },
+        latest_greeting: { id: 'g302', text: '手动粘贴招呼语', review_status: 'ready' },
+      }),
+      // Legacy fixture without capabilities field -> defaults to connector-send-capable
+      makeJob(303, {
+        latest_greeting: { id: 'g303', text: '旧夹具岗位招呼语', review_status: 'ready' },
+      }),
+    ]
+    const preview = await collectTopNSendCandidates({
+      requestedCount: 5,
+      search: '',
+      sort: 'score',
+      fetchBoardPage: vi.fn(async () => makeBoardResponse(page1, 1, 50, 3)),
+      fetchRecentSending: vi.fn(async () => []),
+    })
+
+    expect(preview.items.map(entry => entry.item.job_id)).toEqual([303])
+    expect(preview.skippedUnsupportedCount).toBe(2)
+    expect(preview.skippedNoGreetingCount).toBe(0)
+    expect(preview.skippedActiveTaskCount).toBe(0)
+
+    const emptyNotice = formatEmptySendNotice({
+      kind: 'send',
+      requestedCount: 5,
+      search: '',
+      sort: 'score',
+      boardTotal: 2,
+      scannedCount: 2,
+      items: [],
+      skippedUnsupportedCount: 2,
+      skippedNoGreetingCount: 0,
+      skippedActiveTaskCount: 0,
+    })
+    expect(emptyNotice).toContain('2 岗暂不支持连接器发送')
   })
 })

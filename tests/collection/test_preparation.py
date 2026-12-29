@@ -186,3 +186,99 @@ def test_invalid_current_cache_is_hidden_and_authoritative_rebuild_switches_atom
     with connect(repo.path) as connection:
         assert int(connection.execute("SELECT current_preparation_id FROM jobs WHERE id=?", (job_id,)).fetchone()[0]) == before_pointer
         assert int(connection.execute("SELECT count(*) FROM shared_jd_preparations").fetchone()[0]) == before_count
+
+
+def test_boss_promote_merges_nondestructively_into_previously_manual_pasted_job(tmp_path):
+    from backend.collection.manual_ingest import ingest_manual_job
+    from backend.collection.schemas import ManualJobIngestRequest
+    from backend.sending.repository import SendRepository
+    from backend.settings.workspace_prefs import JobNotesStore
+
+    repo = repository(tmp_path)
+    boss_url = "https://www.zhipin.com/job_detail/fixture-a.html"
+    manual_res = ingest_manual_job(
+        repo.path,
+        ManualJobIngestRequest(
+            jd_text="岗位职责\n1. 手动粘贴版本：负责 Python 后端服务与自动化测试。\n岗位要求\n1. 熟悉 SQLite 与 FastAPI。",
+            source_url=boss_url,
+            title="待识别岗位",
+            company="待识别公司",
+        ),
+    )
+    assert manual_res["status"] == "created"
+    manual_job_id = manual_res["job"]["job_id"]
+    assert manual_res["job"]["platform"] == "boss"
+    assert manual_res["job"]["ingest_mode"] == "manual"
+    assert manual_res["job"]["stable_job_id"] == "fixture-a"
+
+    # Attach followup history & user note prior to BOSS connector promotion
+    send_repo = SendRepository(repo.path)
+    followup = send_repo.followup(manual_job_id, "awaiting_reply", 0)
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    notes_store = JobNotesStore(runtime_dir)
+    notes_store.save(manual_job_id, "用户手动投递备注：已通过官网发送简历")
+
+    # Now BOSS connector collects the exact same job and promotes it
+    task_id = repo.create_task("local-basic", search(), settings())
+    encounter, attempt = queued_attempt(repo, task_id, "batch-1", card(stable_job_id="fixture-a", url=boss_url))
+    repo.store_attempt_raw(attempt, valid_detail(), "2026-12-25T10:00:00+08:00")
+    new_prep_id = PreparationService(repo.path).promote(attempt)
+    repo.consume_encounter(encounter)
+
+    with connect(repo.path) as cx:
+        jobs = cx.execute("SELECT * FROM jobs").fetchall()
+        assert len(jobs) == 1
+        merged = jobs[0]
+        assert int(merged["id"]) == manual_job_id
+        assert merged["ingest_mode"] == "manual"
+        assert merged["title"] == "Python 后端工程师"
+        assert merged["company"] == "虚构星河科技有限公司"
+        assert int(merged["current_preparation_id"]) == new_prep_id
+        assert cx.execute("SELECT count(*) FROM job_detail_versions WHERE job_id=?", (manual_job_id,)).fetchone()[0] == 2
+        followup_rows = cx.execute(
+            "SELECT seq, status FROM job_followup_status_versions WHERE job_id=?",
+            (manual_job_id,),
+        ).fetchall()
+        assert [(r["seq"], r["status"]) for r in followup_rows] == [(followup["version_seq"], "awaiting_reply")]
+
+    assert notes_store.get(manual_job_id)["content"] == "用户手动投递备注：已通过官网发送简历"
+
+
+def test_manual_job_rebuild_current_succeeds_after_company_backfill_and_fails_closed_on_tampering(tmp_path):
+    from backend.collection.manual_ingest import ingest_manual_job
+    from backend.collection.schemas import ManualJobIngestRequest
+    from backend.db import transaction
+
+    repo = repository(tmp_path)
+    jd_with_company = (
+        "岗位职责\n"
+        "1. 在虚构云帆科技负责 Python 后端接口研发与自动化测试。\n"
+        "岗位要求\n"
+        "1. 熟悉 FastAPI、SQLite，认同虚构云帆科技工程文化。"
+    )
+    created = ingest_manual_job(repo.path, ManualJobIngestRequest(jd_text=jd_with_company))
+    job_id = created["job"]["job_id"]
+    with connect(repo.path) as cx:
+        original_prep_id = int(
+            cx.execute("SELECT current_preparation_id FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
+        )
+
+    # Simulate screening backfilling the placeholder company to the real company mentioned in JD
+    with transaction(repo.path) as cx:
+        cx.execute("UPDATE jobs SET company='虚构云帆科技' WHERE id=?", (job_id,))
+
+    # rebuild_current must succeed by recognizing the valid unredacted original cache instead of raising PREPARATION_CACHE_CONFLICT
+    service = PreparationService(repo.path)
+    rebuilt_prep_id = service.rebuild_current(job_id)
+    assert rebuilt_prep_id == original_prep_id
+
+    # Actual tampering of shared_jd_preparations.payload_json MUST still fail closed with PREPARATION_CACHE_CONFLICT
+    tampered_payload = '{"title":"篡改标题","city":"","salary":"","experience":"","education":"","completeness":"limited","duties":[],"requirements":[],"benefits":[],"evidence":[]}'
+    with transaction(repo.path) as cx:
+        cx.execute(
+            "UPDATE shared_jd_preparations SET payload_json=?, payload_sha256=? WHERE id=?",
+            (tampered_payload, sha256_text(tampered_payload), original_prep_id),
+        )
+    with pytest.raises(PreparationFailure, match="PREPARATION_CACHE_CONFLICT"):
+        service.rebuild_current(job_id)

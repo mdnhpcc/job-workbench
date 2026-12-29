@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import type { BoardStatus, FollowupBoard } from '../../api/reviews'
 import type { ChatRepliesState, ChatScanSummary } from '../../api/monitoring'
 import type { JobNote, SendingPolicyResponse } from '../../api/settings'
-import type { ReviewItemDetail } from '../../types/reviews'
+import type { BoardItem, JobCapabilities, ReviewItemDetail } from '../../types/reviews'
 import type { MaterialRequest } from '../../types/materials'
 import type { ApprovalItem, BatchSummary, FollowupAction, FollowupStatus } from '../../types/sending'
 import type { BoardBatchProgressState } from './BoardBatchProgress.vue'
@@ -14,6 +14,7 @@ export const VALID_BOARD_STATUSES = new Set<BoardStatus>([
   'awaiting_reply',
   'communicating',
   'interviewable',
+  'offer',
   'rejected',
   'hidden',
   'early_exit',
@@ -24,6 +25,7 @@ export const BOARD_STATUS_LABELS: Record<BoardStatus, string> = {
   awaiting_reply: '已联系，待回复',
   communicating: '沟通中',
   interviewable: '可面试',
+  offer: '已拿 Offer',
   rejected: '被拒绝',
   hidden: '已隐藏',
   early_exit: '预筛淘汰',
@@ -36,6 +38,27 @@ export const BOARD_SORT_LABELS: Record<string, string> = {
   status_updated: '状态更新时间',
 }
 
+export const BOARD_PLATFORM_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: '全部平台' },
+  { value: 'boss', label: 'BOSS直聘' },
+  { value: 'liepin', label: '猎聘' },
+  { value: 'zhilian', label: '智联招聘' },
+  { value: '51job', label: '前程无忧' },
+  { value: 'lagou', label: '拉勾' },
+  { value: 'maimai', label: '脉脉' },
+  { value: 'manual', label: '手动粘贴' },
+  { value: 'other', label: '其他平台' },
+]
+
+export const VALID_BOARD_PLATFORMS = new Set(BOARD_PLATFORM_OPTIONS.map(opt => opt.value))
+
+export function normalizeBoardPlatform(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const clean = raw.trim().toLowerCase()
+  if (!clean || clean === 'all') return ''
+  return VALID_BOARD_PLATFORMS.has(clean) ? clean : ''
+}
+
 export function boardSortLabel(sort: string): string {
   return BOARD_SORT_LABELS[sort] ?? sort
 }
@@ -44,7 +67,8 @@ export const FOLLOWUP_ACTIONS_BY_STATUS: Record<FollowupStatus, FollowupAction[]
   pending_contact: ['awaiting_reply', 'hidden'],
   awaiting_reply: ['communicating', 'interviewable', 'rejected', 'restore', 'hidden'],
   communicating: ['interviewable', 'rejected', 'restore', 'hidden'],
-  interviewable: ['rejected', 'restore', 'hidden'],
+  interviewable: ['offer', 'rejected', 'restore', 'hidden'],
+  offer: ['rejected', 'restore', 'hidden'],
   rejected: ['restore', 'hidden'],
   hidden: ['restore'],
 }
@@ -53,6 +77,7 @@ export const FOLLOWUP_ACTION_LABELS: Record<FollowupAction, string> = {
   awaiting_reply: '标记已联系',
   communicating: '标记已收到回复',
   interviewable: '标记可面试',
+  offer: '标记已拿 Offer',
   rejected: '标记被拒绝',
   hidden: '隐藏',
   restore: '恢复',
@@ -111,8 +136,16 @@ export function formatScanNotice(summary: ChatScanSummary): { type: 'success' | 
   }
 }
 
-export function formatBoardEmptyDescription(search: string, status: BoardStatus): string {
-  if (search.trim()) return '未找到匹配当前搜索条件的岗位，可清空搜索条件或切换看板状态'
+export function formatBoardEmptyDescription(search: string, status: BoardStatus, platform = ''): string {
+  const hasSearch = Boolean(search.trim())
+  const hasPlatform = Boolean(normalizeBoardPlatform(platform))
+  if (hasSearch && hasPlatform) {
+    return '未找到匹配当前搜索与来源平台筛选条件的岗位，可清空筛选条件或切换看板状态'
+  }
+  if (hasPlatform) {
+    return '当前来源平台筛选下暂无岗位，可清空筛选条件或切换看板状态'
+  }
+  if (hasSearch) return '未找到匹配当前搜索条件的岗位，可清空搜索条件或切换看板状态'
   if (status !== 'pending_contact') return '当前状态下暂无岗位，可切换回待沟通或前往精筛更多岗位'
   return '当前暂无待沟通岗位，可先前往岗位采集或模型筛选补充候选岗位'
 }
@@ -128,6 +161,23 @@ export function safeExternalJobUrl(raw?: string): string | null {
     return null
   } catch {
     return null
+  }
+}
+
+export function resolveJobCapabilities(
+  item: Pick<BoardItem, 'capabilities' | 'detail_url'>,
+): JobCapabilities {
+  if (item.capabilities) {
+    return {
+      can_open_source_url: Boolean(item.capabilities.can_open_source_url),
+      can_send_via_connector: Boolean(item.capabilities.can_send_via_connector),
+      can_monitor_chat: Boolean(item.capabilities.can_monitor_chat),
+    }
+  }
+  return {
+    can_open_source_url: Boolean(safeExternalJobUrl(item.detail_url)),
+    can_send_via_connector: true,
+    can_monitor_chat: true,
   }
 }
 
@@ -155,6 +205,7 @@ export function cloneBoardSnapshot(board: FollowupBoard | null): FollowupBoard |
     policy: { ...board.policy },
     items: board.items.map(item => ({
       ...item,
+      capabilities: item.capabilities ? { ...item.capabilities } : undefined,
       followup: { ...item.followup },
       note: item.note ? { ...item.note } : null,
       latest_greeting: item.latest_greeting ? { ...item.latest_greeting } : null,
@@ -311,6 +362,7 @@ export function createReviewDetailController(fetchDetail: (id: number) => Promis
 export interface BoardViewState {
   status: BoardStatus
   search: string
+  platform?: string
   sort: string
   page: number
   pageSize: number
@@ -334,9 +386,11 @@ export function loadInitialBoardState(queryStatus: unknown): BoardViewState {
   const rawPage = Number(saved?.page)
   const savedPage = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : DEFAULT_BOARD_STATE.page
   const statusChangedByQuery = explicitStatus !== null && explicitStatus !== savedStatus
+  const restoredPlatform = normalizeBoardPlatform(saved?.platform)
   return {
     status: explicitStatus ?? savedStatus,
     search: typeof saved?.search === 'string' ? saved.search : DEFAULT_BOARD_STATE.search,
+    ...(restoredPlatform ? { platform: restoredPlatform } : {}),
     sort: typeof saved?.sort === 'string' && VALID_BOARD_SORTS.has(saved.sort) ? saved.sort : DEFAULT_BOARD_STATE.sort,
     page: statusChangedByQuery ? 1 : savedPage,
     pageSize: typeof saved?.pageSize === 'number' && VALID_BOARD_PAGE_SIZES.has(saved.pageSize) ? saved.pageSize : DEFAULT_BOARD_STATE.pageSize,
@@ -345,9 +399,14 @@ export function loadInitialBoardState(queryStatus: unknown): BoardViewState {
 
 export function buildBatchGreetingApproval(item: {
   job_id: number
+  detail_url?: string
+  capabilities?: JobCapabilities
   latest_greeting?: { id: string; text: string; review_status: 'ready' | 'needs_edit' } | null
   latest_resume_id?: string | null
 }): ApprovalItem | null {
+  if (!resolveJobCapabilities(item).can_send_via_connector) {
+    return null
+  }
   const greeting = item.latest_greeting
   if (!greeting || greeting.review_status !== 'ready' || !greeting.text.trim()) {
     return null
@@ -388,7 +447,16 @@ export function syncApprovedWithBoard(
 }
 
 export function saveBoardViewState(state: BoardViewState): void {
-  writeSessionState<BoardViewState>(BOARD_STATE_KEY, state)
+  const normalizedPlatform = normalizeBoardPlatform(state.platform)
+  const payload: BoardViewState = {
+    status: state.status,
+    search: state.search,
+    sort: state.sort,
+    page: state.page,
+    pageSize: state.pageSize,
+    ...(normalizedPlatform ? { platform: normalizedPlatform } : {}),
+  }
+  writeSessionState<BoardViewState>(BOARD_STATE_KEY, payload)
 }
 
 const TERMINAL_MATERIAL_STATUSES = new Set<MaterialRequest['status']>([

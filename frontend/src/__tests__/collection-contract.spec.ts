@@ -7,9 +7,9 @@ const response = (payload: unknown) => ({ ok: true, status: 200, json: async () 
 describe('stage three collection contract', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('replaces only the jobs placeholder and keeps all six navigation routes', () => {
+  it('replaces only the jobs placeholder and keeps all seven navigation routes', () => {
     expect(routes.filter((route) => route.meta?.title).map((route) => route.path)).toEqual([
-      '/overview', '/candidates', '/jobs', '/screening', '/board', '/settings',
+      '/overview', '/candidates', '/jobs', '/screening', '/board', '/diagnostics', '/settings',
     ])
     const jobs = routes.find((route) => route.path === '/jobs')
     expect(String((jobs?.component as {__name?:string})?.__name)).toBe('CollectionView')

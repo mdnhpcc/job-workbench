@@ -4,18 +4,19 @@ import hashlib
 import json
 import threading
 import urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import app
-from backend.collection.repository import canonical_json, now_text, sha256_text
+from backend.collection.repository import SHANGHAI, canonical_json, now_text, sha256_text
 from backend.db import initialize_database, transaction
 from backend.monitoring.boss_chat_scanner import DisabledChatScanner
 from backend.monitoring.service import ChatMonitorService
 from backend.monitoring.store import ChatMonitorPolicyStore, ChatMonitorStateStore
-from backend.overview.service import BOARD_STATUS_KEYS, build_overview_summary
+from backend.overview.service import BOARD_STATUS_KEYS, MODEL_USAGE_PRICING_REFERENCE, build_overview_summary
 from backend.profiles.repository import ProfileRepository
 from backend.profiles.schemas import candidate_selection_for_facts
 from backend.reviews.prompts import OUTPUT_SCHEMA_VERSION
@@ -23,6 +24,7 @@ from backend.reviews.repository import ReviewRepository
 from backend.sending.repository import SendRepository
 from backend.settings.connectivity import ChromeCdpStore, SendingPolicyStore
 from backend.settings.key_store import KeyStore
+from backend.usage_ledger import ModelUsageRepository
 from tests.support.review_fixtures import add_job, facts, preferences
 
 
@@ -141,14 +143,40 @@ def test_overview_summary_empty_db_is_safe_and_readonly(tmp_path: Path, monkeypa
             "sending_window",
             "recent_hr_replies",
             "monitor_summary",
+            "model_usage",
+        }
+        expected_empty_bucket = {
+            "call_count": 0,
+            "success_count": 0,
+            "failed_count": 0,
+            "prompt_tokens": 0,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "reasoning_tokens": 0,
+            "by_stage": {},
+            "by_model": {},
+            "cache_hit_rate": 0.0,
+            "estimated_cost_cny": 0.0,
+            "estimated_saved_cny": 0.0,
+        }
+        assert data["model_usage"] == {
+            "all_time": expected_empty_bucket,
+            "last_7_days": expected_empty_bucket,
+            "pricing_reference": dict(MODEL_USAGE_PRICING_REFERENCE),
         }
         assert data["readiness"] == {
             "facts_saved": False,
             "preferences_saved": False,
+            "selection_saved": False,
             "profile_ready": False,
             "api_key_configured": False,
             "chrome_cdp_url": "http://127.0.0.1:9223",
             "adapter_mode": "disabled",
+            "boss_connector_enabled": False,
+            "workspace_mode_source": "default_pure",
+            "sandbox_active": False,
         }
         assert data["funnel"] == {
             "active_jobs": 0,
@@ -177,7 +205,12 @@ def test_overview_summary_matches_board_counts_and_enriches_replies(tmp_path: Pa
 
     profiles = ProfileRepository(db_path)
     fact_payload = facts()
-    profiles.publish_fact(fact_payload, candidate_selection_for_facts(fact_payload), {"kind": "manual"}, None)
+    published_fact, published_selection = profiles.publish_fact(
+        fact_payload,
+        candidate_selection_for_facts(fact_payload),
+        {"kind": "manual"},
+        None,
+    )
     profiles.save_preference(preferences(), None)
 
     review_repo = ReviewRepository(db_path)
@@ -215,6 +248,11 @@ def test_overview_summary_matches_board_counts_and_enriches_replies(tmp_path: Pa
     job_interview = add_job(db_path, 7, availability="active")
     _seed_review_item(review_repo, db_path, job_interview, status="success", base_score=92, finished_at="2026-12-04T10:30:00+08:00", batch_suffix="7")
     _set_followup_status(db_path, job_interview, "interviewable")
+
+    # 7b: offer
+    job_offer = add_job(db_path, 11, availability="active")
+    _seed_review_item(review_repo, db_path, job_offer, status="success", base_score=93, finished_at="2026-12-04T10:35:00+08:00", batch_suffix="11")
+    _set_followup_status(db_path, job_offer, "offer")
 
     # 8: rejected
     job_rejected = add_job(db_path, 8, availability="active")
@@ -282,21 +320,45 @@ def test_overview_summary_matches_board_counts_and_enriches_replies(tmp_path: Pa
     assert summary["readiness"] == {
         "facts_saved": True,
         "preferences_saved": True,
-        "profile_ready": True,
+        "selection_saved": False,
+        "profile_ready": False,
         "api_key_configured": True,
         "chrome_cdp_url": "http://127.0.0.1:9223",
         "adapter_mode": "fixture",
+        "boss_connector_enabled": True,
+        "workspace_mode_source": "auto_detected",
+        "sandbox_active": False,
     }
 
+    confirmed_selection = candidate_selection_for_facts(fact_payload).model_copy(
+        update={"display_counts_confirmed": True}
+    )
+    profiles.save_selection(confirmed_selection, published_fact["id"], published_selection["id"])
+
+    before_sha_confirmed = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    summary_confirmed = build_overview_summary(
+        db_path=db_path,
+        key_store=key_store,
+        chrome_cdp_store=chrome_cdp_store,
+        sending_policy_store=sending_policy_store,
+        chat_monitor_service=monitor_service,
+        adapter_mode="fixture",
+    )
+    after_sha_confirmed = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    assert after_sha_confirmed == before_sha_confirmed
+    assert summary_confirmed["readiness"]["selection_saved"] is True
+    assert summary_confirmed["readiness"]["profile_ready"] is True
+
     funnel = summary["funnel"]
-    assert funnel["active_jobs"] == 9
-    assert funnel["screened_jobs"] == 9
-    assert funnel["passed_jobs"] == 7
+    assert funnel["active_jobs"] == 10
+    assert funnel["screened_jobs"] == 10
+    assert funnel["passed_jobs"] == 8
     assert funnel["early_exit_jobs"] == 1
-    assert funnel["contacted_jobs"] == 4
-    assert funnel["replied_jobs"] == 2
-    assert funnel["pass_rate"] == round(7 / 9, 4)
-    assert funnel["reply_rate"] == round(2 / 4, 4)
+    assert funnel["contacted_jobs"] == 5
+    assert funnel["replied_jobs"] == 3
+    assert funnel["status_counts"]["offer"] == 1
+    assert funnel["pass_rate"] == round(8 / 10, 4)
+    assert funnel["reply_rate"] == round(3 / 5, 4)
     assert funnel["threshold"] == 65
 
     # Exact parity with ReviewRepository.board() for every single BoardStatus
@@ -322,3 +384,171 @@ def test_overview_summary_matches_board_counts_and_enriches_replies(tmp_path: Pa
         "last_scan_at": "2026-12-04T11:10:00+08:00",
         "safety_alert": "",
     }
+
+
+def test_overview_summary_model_usage_aggregates_all_time_and_last_7_days_readonly(tmp_path: Path) -> None:
+    runtime_root = tmp_path / "usage-rt"
+    db_path = runtime_root / "db" / "job-workbench.sqlite3"
+    initialize_database(db_path)
+
+    usage_repo = ModelUsageRepository(db_path)
+    today = datetime.now(SHANGHAI).replace(hour=12, minute=0, second=0, microsecond=0)
+    three_days_ago = today - timedelta(days=3)
+    ten_days_ago = today - timedelta(days=10)
+
+    usage_repo.record_model_call(
+        {
+            "stage": "review",
+            "response_model": "deepseek-chat",
+            "outcome": "success",
+            "prompt_tokens": 100_000,
+            "prompt_cache_hit_tokens": 80_000,
+            "prompt_cache_miss_tokens": 20_000,
+            "completion_tokens": 10_000,
+            "total_tokens": 110_000,
+            "reasoning_tokens": 0,
+        },
+        now=today,
+    )
+    usage_repo.record_model_call(
+        {
+            "stage": "material",
+            "response_model": "deepseek-reasoner",
+            "outcome": "failed",
+            "prompt_tokens": 50_000,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 50_000,
+            "completion_tokens": 5_000,
+            "total_tokens": 55_000,
+            "reasoning_tokens": 2_000,
+        },
+        now=three_days_ago,
+    )
+    usage_repo.record_model_call(
+        {
+            "stage": "review",
+            "response_model": "deepseek-chat",
+            "outcome": "success",
+            "prompt_tokens": 200_000,
+            "prompt_cache_hit_tokens": 100_000,
+            "prompt_cache_miss_tokens": 100_000,
+            "completion_tokens": 20_000,
+            "total_tokens": 220_000,
+            "reasoning_tokens": 0,
+        },
+        now=ten_days_ago,
+    )
+
+    key_store = KeyStore(runtime_root / "secrets", tmp_path, tmp_path, acl_setter=lambda: None)
+    chrome_cdp_store = ChromeCdpStore(runtime_root, "", tmp_path)
+    sending_policy_store = SendingPolicyStore(runtime_root)
+    monitor_service = ChatMonitorService(
+        db_path,
+        ChatMonitorPolicyStore(runtime_root),
+        ChatMonitorStateStore(runtime_root),
+        DisabledChatScanner(),
+        SendRepository(db_path),
+        threading.Lock(),
+        sending_policy_store=sending_policy_store,
+        adapter_mode="disabled",
+    )
+
+    before_sha = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    summary = build_overview_summary(
+        db_path=db_path,
+        key_store=key_store,
+        chrome_cdp_store=chrome_cdp_store,
+        sending_policy_store=sending_policy_store,
+        chat_monitor_service=monitor_service,
+        adapter_mode="disabled",
+        usage_repository=usage_repo,
+    )
+    after_sha = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    assert after_sha == before_sha
+
+    usage = summary["model_usage"]
+    assert usage["pricing_reference"] == MODEL_USAGE_PRICING_REFERENCE
+    assert (
+        usage["pricing_reference"]["note"]
+        == "按常见 DeepSeek 参考单价估算（缓存命中 ¥0.2/百万、未命中输入 ¥2/百万、输出 ¥3/百万），未计入空闲时段折扣及不同模型/服务商差价，实际费用请以所用模型服务商账单为准。"
+    )
+
+    last_7 = usage["last_7_days"]
+    assert last_7["call_count"] == 2
+    assert last_7["success_count"] == 1
+    assert last_7["failed_count"] == 1
+    assert last_7["prompt_tokens"] == 150_000
+    assert last_7["prompt_cache_hit_tokens"] == 80_000
+    assert last_7["prompt_cache_miss_tokens"] == 70_000
+    assert last_7["completion_tokens"] == 15_000
+    assert last_7["total_tokens"] == 165_000
+    assert last_7["reasoning_tokens"] == 2_000
+    assert last_7["cache_hit_rate"] == round(80_000 / 150_000, 4)
+    assert last_7["estimated_cost_cny"] == 0.201
+    assert last_7["estimated_saved_cny"] == 0.144
+    assert set(last_7["by_stage"].keys()) == {"material", "review"}
+    assert set(last_7["by_model"].keys()) == {"deepseek-chat", "deepseek-reasoner"}
+    assert last_7["by_stage"]["review"]["call_count"] == 1
+    assert last_7["by_model"]["deepseek-chat"]["total_tokens"] == 110_000
+
+    all_time = usage["all_time"]
+    assert all_time["call_count"] == 3
+    assert all_time["success_count"] == 2
+    assert all_time["failed_count"] == 1
+    assert all_time["prompt_tokens"] == 350_000
+    assert all_time["prompt_cache_hit_tokens"] == 180_000
+    assert all_time["prompt_cache_miss_tokens"] == 170_000
+    assert all_time["completion_tokens"] == 35_000
+    assert all_time["total_tokens"] == 385_000
+    assert all_time["reasoning_tokens"] == 2_000
+    assert all_time["cache_hit_rate"] == round(180_000 / 350_000, 4)
+    assert all_time["estimated_cost_cny"] == 0.481
+    assert all_time["estimated_saved_cny"] == 0.324
+    assert all_time["by_stage"]["review"]["call_count"] == 2
+    assert all_time["by_model"]["deepseek-chat"]["total_tokens"] == 330_000
+
+    # Also verify effective_miss fallback when prompt_cache_miss_tokens is 0
+    fb_root = tmp_path / "usage-fallback-rt"
+    fb_db = fb_root / "db" / "job-workbench.sqlite3"
+    initialize_database(fb_db)
+    fb_repo = ModelUsageRepository(fb_db)
+    fb_repo.record_model_call(
+        {
+            "stage": "review",
+            "response_model": "deepseek-chat",
+            "outcome": "success",
+            "prompt_tokens": 100_000,
+            "prompt_cache_hit_tokens": 40_000,
+            "prompt_cache_miss_tokens": 0,
+            "completion_tokens": 10_000,
+            "total_tokens": 110_000,
+            "reasoning_tokens": 0,
+        },
+        now=today,
+    )
+    fb_before_sha = hashlib.sha256(fb_db.read_bytes()).hexdigest()
+    fb_summary = build_overview_summary(
+        db_path=fb_db,
+        key_store=KeyStore(fb_root / "secrets", tmp_path, tmp_path, acl_setter=lambda: None),
+        chrome_cdp_store=ChromeCdpStore(fb_root, "", tmp_path),
+        sending_policy_store=SendingPolicyStore(fb_root),
+        chat_monitor_service=ChatMonitorService(
+            fb_db,
+            ChatMonitorPolicyStore(fb_root),
+            ChatMonitorStateStore(fb_root),
+            DisabledChatScanner(),
+            SendRepository(fb_db),
+            threading.Lock(),
+            sending_policy_store=SendingPolicyStore(fb_root),
+            adapter_mode="disabled",
+        ),
+        adapter_mode="disabled",
+        usage_repository=fb_repo,
+    )
+    assert hashlib.sha256(fb_db.read_bytes()).hexdigest() == fb_before_sha
+    # effective_miss = 100_000 - 40_000 = 60_000
+    # cost = (40_000*0.2 + 60_000*2.0 + 10_000*3.0) / 1e6 = 0.158
+    # saved = (40_000*1.8) / 1e6 = 0.072
+    assert fb_summary["model_usage"]["all_time"]["estimated_cost_cny"] == 0.158
+    assert fb_summary["model_usage"]["all_time"]["estimated_saved_cny"] == 0.072
+    assert fb_summary["model_usage"]["all_time"]["cache_hit_rate"] == 0.4

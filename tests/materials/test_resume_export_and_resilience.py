@@ -332,3 +332,17 @@ def test_export_naming_module_and_service_reexports_are_identical() -> None:
     assert filename == "张伟-后端工程师-星辰科技-2.pdf"
     header = export_naming.content_disposition_attachment(filename)
     assert header.startswith('attachment; filename="resume-2.pdf"; filename*=UTF-8\'\'')
+
+
+def test_open_export_folder_route_and_service_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, repo = _setup_job(tmp_path)
+    service = MaterialService(repo, _renderer(tmp_path), mode="fixture")
+    monkeypatch.setattr(service, "cleanup_job", lambda _: None)
+    monkeypatch.setattr(service, "start", lambda: None)
+
+    assert hasattr(MaterialService, "open_export_folder") is False
+    client = _create_app(service)
+    resp = client.post("/api/materials/resumes/any/open-folder")
+    assert resp.status_code == 404

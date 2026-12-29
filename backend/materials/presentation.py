@@ -5,8 +5,10 @@ import hashlib
 import html
 from pathlib import Path
 import re
+from typing import Any
 import unicodedata
 
+from backend.materials.themes import DEFAULT_RESUME_THEME_ID, get_theme_spec, resolve_theme_id
 from backend.profiles.limits import DEFAULT_WORK_SECTION_TITLE, MAX_HEADER_EXTRA_FIELDS
 from backend.profiles.schemas import DEFAULT_SECTION_ORDER
 
@@ -143,7 +145,7 @@ def escaped(value):
     return html.escape(str(value), quote=True)
 
 
-def styled_text(text, bound=None, start=0, end=None):
+def styled_text(text, bound=None, start=0, end=None, *, strip_color: bool = False):
     end = len(text) if end is None else end
     if not bound or bound.get("text_sha256") != hashlib.sha256(text.encode()).hexdigest():
         return escaped(text[start:end])
@@ -167,10 +169,16 @@ def styled_text(text, bound=None, start=0, end=None):
         if left >= right:
             continue
         alias, _, weight, style = FACES[run["font"]]
-        output += (
-            f'<span style="font-family:{alias};font-weight:{weight};'
-            f'font-style:{style};color:{run["color"]}">{escaped(text[left:right])}</span>'
-        )
+        if strip_color:
+            if weight != "400" or style != "normal":
+                output += f'<span style="font-weight:{weight};font-style:{style}">{escaped(text[left:right])}</span>'
+            else:
+                output += escaped(text[left:right])
+        else:
+            output += (
+                f'<span style="font-family:{alias};font-weight:{weight};'
+                f'font-style:{style};color:{run["color"]}">{escaped(text[left:right])}</span>'
+            )
     return output
 
 
@@ -240,14 +248,14 @@ def certificate_parts(text):
     return parts
 
 
-def markup(content):
+def markup(content, *, strip_inline_color: bool = False):
     styles = content.get("presentation", {})
     soft = set(content.get("display_soft_wrap_ids", []))
 
     def text(item, start=0):
         raw = item["text"]
         if item["id"] in styles:
-            return styled_text(raw, styles[item["id"]], start)
+            return styled_text(raw, styles[item["id"]], start, strip_color=strip_inline_color)
         raw = raw[start:]
         if item["id"] in soft:
             raw = re.sub(r"(?<=[\u2e80-\u2fff\u3400-\u9fff])[^\S\n]*\n(?![^\S\n]*\n)[^\S\n]*(?=\S)", "", raw)
@@ -362,7 +370,7 @@ def markup(content):
         raw = item["text"]
         display = education_text(raw)
         if display == raw:
-            return styled_text(raw, styles.get(item["id"]))
+            return styled_text(raw, styles.get(item["id"]), strip_color=strip_inline_color)
         # Apply original slices after the existing one-line composition; inserted
         # separators have no claimed source formatting.
         parts = display.split(" | ")
@@ -373,14 +381,14 @@ def markup(content):
             if start < 0 or (start, start + len(part)) in used:
                 return escaped(display)
             used.append((start, start + len(part)))
-            output.append(styled_text(raw, styles.get(item["id"]), start, start + len(part)))
+            output.append(styled_text(raw, styles.get(item["id"]), start, start + len(part), strip_color=strip_inline_color))
         return " | ".join(output)
 
     education = "".join(f'<p class="education" {attr(item)}>{education_markup(item)}</p>' for item in content["education"])
     certificates = ""
     for item in content["certificates"]:
         for start, end in certificate_parts(item["text"]):
-            cert_html = styled_text(item["text"], styles.get(item["id"]), start, end).strip()
+            cert_html = styled_text(item["text"], styles.get(item["id"]), start, end, strip_color=strip_inline_color).strip()
             certificates += f'<span class="certificate" {attr(item)}>{cert_html}</span>'
     work_heading = str(content.get("work_section_title") or DEFAULT_WORK_SECTION_TITLE)
     works_html = "".join(experience(parent, True) for parent in content["work_experiences"])
@@ -397,9 +405,20 @@ def markup(content):
     return header + "".join(sections[key] for key in order if key in sections)
 
 
-def render_master_preview_html(facts: dict) -> str:
-    """Render an offline full-master HTML preview using the shared visual-master-v2 template."""
-    template_path = Path(__file__).resolve().parents[2] / "templates" / "resume_visual_master_v2.html"
+def render_master_preview_html(
+    facts: dict,
+    *,
+    theme_id: str | None = None,
+    layout: dict[str, Any] | None = None,
+) -> str:
+    """Render an offline full-master HTML preview using the selected theme template."""
+    resolved = resolve_theme_id(theme_id)
+    templates_root = Path(__file__).resolve().parents[2] / "templates"
+    if resolved == DEFAULT_RESUME_THEME_ID:
+        template_path = templates_root / "resume_visual_master_v2.html"
+    else:
+        spec = get_theme_spec(resolved)
+        template_path = templates_root / spec["template_filename"]
     template = template_path.read_text(encoding="utf-8")
     if template.count("{{RESUME_BODY}}") != 1 or template.count("{{LAYOUT_CSS}}") != 1:
         raise ValueError("TEMPLATE_PLACEHOLDER_INVALID")
@@ -444,5 +463,20 @@ def render_master_preview_html(facts: dict) -> str:
         content["photo"] = facts["photo"]
     if facts.get("section_order"):
         content["section_order"] = list(facts["section_order"])
-    css = ":root{--body-size:12.6px;--body-leading:1.42;--page-margin:14mm}"
-    return template.replace("{{LAYOUT_CSS}}", css).replace("{{RESUME_BODY}}", markup(content))
+    if resolved == DEFAULT_RESUME_THEME_ID:
+        if layout is None:
+            css = ":root{--body-size:12.6px;--body-leading:1.42;--page-margin:14mm}"
+        else:
+            from backend.materials.renderer import layout_css_vars
+
+            css = layout_css_vars(layout)
+        body_html = markup(content)
+    else:
+        from backend.materials.renderer import theme_layout_css_vars
+
+        css = theme_layout_css_vars(
+            layout or {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11},
+            resolved,
+        )
+        body_html = markup(content, strip_inline_color=True)
+    return template.replace("{{LAYOUT_CSS}}", css).replace("{{RESUME_BODY}}", body_html)

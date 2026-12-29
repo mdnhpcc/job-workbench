@@ -64,10 +64,12 @@ export function findActiveSendingBatchId(tasks: SendTask[], nowMs = Date.now()):
 }
 
 export function createBoardBatchController(hooks: {
+  getConnectorEnabled?: () => boolean
   onMaterialComplete: (jobIds: number[]) => void
   onSendCountIncrease: () => void
   onSendingComplete?: () => void
 }) {
+  const isConnectorEnabled = () => (hooks.getConnectorEnabled ? hooks.getConnectorEnabled() : true)
   const progress = ref<BoardBatchProgressState | null>(null)
   let materialTimer: ReturnType<typeof setInterval> | undefined
   let sendingTimer: ReturnType<typeof setInterval> | undefined
@@ -288,18 +290,20 @@ export function createBoardBatchController(hooks: {
   async function restoreActive() {
     const isRunning = () => progress.value?.status === 'running'
     if (disposed || isRunning()) return
-    let tasks: SendTask[] = []
-    try {
-      const fetched = await recentSending()
-      if (Array.isArray(fetched)) tasks = fetched
-    } catch {
-      tasks = []
-    }
-    if (disposed || isRunning()) return
-    const activeBatchId = findActiveSendingBatchId(tasks)
-    if (activeBatchId) {
-      resumeSending(activeBatchId)
-      return
+    if (isConnectorEnabled()) {
+      let tasks: SendTask[] = []
+      try {
+        const fetched = await recentSending()
+        if (Array.isArray(fetched)) tasks = fetched
+      } catch {
+        tasks = []
+      }
+      if (disposed || isRunning()) return
+      const activeBatchId = findActiveSendingBatchId(tasks)
+      if (activeBatchId) {
+        resumeSending(activeBatchId)
+        return
+      }
     }
     const savedMaterials = readActiveMaterialBatch()
     if (savedMaterials) {

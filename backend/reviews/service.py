@@ -136,6 +136,7 @@ class ReviewService:
                 self.repository.complete_failure(item_id, "BATCH_CIRCUIT_BROKEN", invocation_count=0, correction_count=0)
                 return "stopped", ""
             review_input = self.repository.validate_frozen_input(item)
+            ingest_mode = str(item.get("ingest_mode") or "")
             ref_id = str(review_input.get("job_ref", item_id))
             system_prompt = build_system_prompt_for_input(review_input)
             flags = prompt_flags_for_input(review_input)
@@ -152,6 +153,7 @@ class ReviewService:
                     flags=flags,
                     ref_id=ref_id,
                     attempt=attempt,
+                    ingest_mode=ingest_mode,
                 ),
                 stop_event,
                 budget,
@@ -193,6 +195,7 @@ class ReviewService:
                             flags=flags,
                             ref_id=ref_id,
                             attempt=attempt,
+                            ingest_mode=ingest_mode,
                         ),
                         stop_event,
                         budget,

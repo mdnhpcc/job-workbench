@@ -230,6 +230,10 @@ async function save() {
     ElMessage.info('空输入不会更改已保存的 Key')
     return
   }
+  if (!key.value.trim()) {
+    ElMessage.error('API Key 不能为空白字符，请输入有效的密钥')
+    return
+  }
   loading.value = true
   try {
     status.value = await saveKey(key.value)

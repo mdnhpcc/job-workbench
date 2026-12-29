@@ -11,6 +11,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -28,6 +29,13 @@ from backend.runtime_paths import guarded_project_path
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 MAX_MESSAGE = 2 * 1024 * 1024
 REQUEST_SAMPLE_LIMIT = 2000
+IPC_TIMEOUT_BUFFER_SECONDS = 2.0
+_SITE_DEFAULT_ORIGINS = {
+    'boss': 'https://www.zhipin.com',
+    'liepin': 'https://www.liepin.com',
+    '51job': 'https://we.51job.com',
+    'zhilian': 'https://www.zhaopin.com',
+}
 ERROR_CODES = frozenset({
     'LOOPBACK_CDP_REQUIRED', 'INVALID_WS_ADDRESS', 'CDP_ENDPOINT_STATUS', 'CDP_ENDPOINT_SIZE',
     'CDP_ENDPOINT_JSON', 'CDP_ENDPOINT_ERROR', 'CDP_ENDPOINT_TIMEOUT', 'CDP_WS_TIMEOUT',
@@ -79,6 +87,14 @@ class CollectionStopped(RuntimeError):
     """Task was explicitly paused/stopped while an operation was in progress."""
 
 
+class RecoverableCollectionInterruption(RuntimeError):
+    """Recoverable interruption that allows the user to resume via continue."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+
 class DetailPageTimeoutError(RuntimeError):
     """Recoverable per-job timeout on the dedicated detail tab."""
 
@@ -109,7 +125,7 @@ class ConnectorTerminalError(RuntimeError):
 
     def __init__(self, code: str, operation: str):
         self.code = code if code in ERROR_CODES | {'IPC_EOF', 'IPC_TIMEOUT'} else 'NATIVE_RUNTIME_ERROR'
-        self.operation = operation if operation in {'init', 'evaluate', 'navigate', 'close'} else 'rpc'
+        self.operation = operation if operation in {'init', 'evaluate', 'navigate', 'fill_search', 'close'} else 'rpc'
         self.occurred_at = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
         super().__init__(f'connector_terminal:{self.code}:{self.operation}:{self.occurred_at}')
 
@@ -176,7 +192,12 @@ def _system_node_candidates(project_root: Path = PROJECT_ROOT) -> list[Path]:
     if which_node:
         _add(which_node)
 
-    if os.name == 'nt':
+    if sys.platform == 'darwin':
+        _add(Path('/opt/homebrew/bin/node'))
+        _add(Path('/usr/local/bin/node'))
+        _add(Path.home() / '.volta' / 'bin' / 'node')
+        _add(Path.home() / '.asdf' / 'shims' / 'node')
+    elif os.name == 'nt':
         for env_key in ('ProgramFiles', 'PROGRAMFILES', 'ProgramFiles(x86)', 'PROGRAMFILES(X86)'):
             base = os.environ.get(env_key, '').strip()
             if base:
@@ -232,9 +253,63 @@ def _verify_system_node_binary(binary: Path) -> bool:
     return ok
 
 
+def _portable_playwright_node_candidates(project_root: Path = PROJECT_ROOT) -> list[Path]:
+    """Return deduplicated candidate paths for Node.js bundled inside the project's portable Python runtime."""
+    seen: set[str] = set()
+    candidates: list[Path] = []
+    try:
+        resolved_project = project_root.resolve()
+    except OSError:
+        return candidates
+    managed_env_root: Path | None = None
+    try:
+        managed_env_root = (resolved_project / 'work' / 'environment').resolve()
+    except OSError:
+        managed_env_root = None
+
+    def _add(candidate: Path | None) -> None:
+        if candidate is None:
+            return
+        try:
+            if not candidate.is_file():
+                return
+            resolved = candidate.resolve()
+        except OSError:
+            return
+        if not resolved.is_relative_to(resolved_project):
+            return
+        if managed_env_root is not None and resolved.is_relative_to(managed_env_root):
+            return
+        key = str(resolved).lower() if os.name == 'nt' else str(resolved)
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(resolved)
+
+    node_name = 'node.exe' if os.name == 'nt' else 'node'
+    try:
+        _add(guarded_project_path(project_root, f'runtime/py/Lib/site-packages/playwright/driver/{node_name}'))
+    except ValueError:
+        pass
+    try:
+        exe_parent = Path(sys.executable).resolve().parent
+        _add(exe_parent / 'Lib' / 'site-packages' / 'playwright' / 'driver' / node_name)
+    except OSError:
+        pass
+
+    return candidates
+
+
 def _discover_system_node(project_root: Path = PROJECT_ROOT) -> Path:
-    """Locate a compatible system Node.js (>= 22 with native WebSocket) when managed Node is absent."""
-    candidates = _system_node_candidates(project_root)
+    """Locate a compatible system Node.js (>= 22 with native WebSocket), or fall back to portable Playwright Node."""
+    seen: set[str] = set()
+    candidates: list[Path] = []
+    for candidate in (*_system_node_candidates(project_root), *_portable_playwright_node_candidates(project_root)):
+        key = str(candidate).lower() if os.name == 'nt' else str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append(candidate)
     if not candidates:
         raise ValueError('NODE_ENVIRONMENT_INVALID')
     for candidate in candidates:
@@ -337,9 +412,15 @@ class NativeChromeConnector:
     def __init__(self, cdp_url: str, *, delay_multiplier: float = 1.5, stopped=None,
                  _test_origin: str | None = None, reuse_target_id: str | None = None,
                  initial_list_search: str | None = None, initial_list_parameters: dict[str, str | int] | None = None,
-                 initial_loaded_ids: set[str] | None = None, risk_confirm_delay: float = 0.35):
+                 initial_loaded_ids: set[str] | None = None, risk_confirm_delay: float = 0.35,
+                 site_profile: str = 'boss', background: bool | None = None):
+        if site_profile not in _SITE_DEFAULT_ORIGINS:
+            raise ValueError('UNSUPPORTED_SITE_PROFILE')
+        self._site_profile = site_profile
+        self._background = background
         self.cdp_url = _endpoint(cdp_url)
-        self._origin = _endpoint(_test_origin) if _test_origin else 'https://www.zhipin.com'
+        default_origin = _SITE_DEFAULT_ORIGINS[site_profile]
+        self._origin = _endpoint(_test_origin) if _test_origin else default_origin
         self._test_origin = _test_origin
         if not math.isfinite(delay_multiplier) or not 1 <= delay_multiplier <= 5:
             raise ValueError('INVALID_DELAY_MULTIPLIER')
@@ -369,13 +450,17 @@ class NativeChromeConnector:
         self._serial = 0
         self._stopped = stopped or (lambda: False)
         self._context_retry_used = False
+        self._soft_safety_probe = False
         self._closed = False
         self._diagnostic_error = None
         self._owned_target_id = None
+        self._owned_detail_target_id = None
+        self.detail_tab_creations = 0
         self.cleanup_receipt = None
         self.cleanup_error = None
         self.terminal_error: ConnectorTerminalError | None = None
         self.last_runtime_exception: dict | None = None
+        self.last_navigation_diagnostic: dict | None = None
         self.diagnostics: list[dict] = []
         self.first_signal: dict | None = None
         self._phase = 'list'
@@ -398,7 +483,8 @@ class NativeChromeConnector:
     @property
     def can_preserve_list_tab(self) -> bool:
         return bool(
-            not self._closed
+            self._site_profile == 'boss'
+            and not self._closed
             and self.terminal_error is None
             and self.first_signal is None
             and self.cleanup_error is None
@@ -456,6 +542,9 @@ class NativeChromeConnector:
                 if value.get('source') == 'first_signal' and self.first_signal is None:
                     self.first_signal = {key: value.get(key) for key in ('code', 'occurred_at', 'phase', 'evidence_category', 'frame_kind', 'frame_id', 'parent_frame_id', 'url')}
                     self.actions.append('first_signal:' + json.dumps(self.first_signal, ensure_ascii=False, separators=(',', ':')))
+                if value.get('source') == 'navigation_diagnostic' and isinstance(value.get('navigation_diagnostic'), dict):
+                    self.last_navigation_diagnostic = dict(value['navigation_diagnostic'])
+                    self.actions.append('navigation_diagnostic:' + json.dumps(self.last_navigation_diagnostic, ensure_ascii=False, separators=(',', ':')))
                 if len(self.diagnostics) < 128:
                     self.diagnostics.append(value)
                 return
@@ -470,6 +559,13 @@ class NativeChromeConnector:
                     self._diagnostic_error = 'IPC_PROTOCOL_ERROR'
                 else:
                     self._owned_target_id = value['target_id']
+                return
+            if value.get('event') == 'owned_detail':
+                if not isinstance(value.get('target_id'), str) or not value['target_id'] or self._owned_detail_target_id not in {None, value['target_id']}:
+                    self._diagnostic_error = 'IPC_PROTOCOL_ERROR'
+                else:
+                    self._owned_detail_target_id = value['target_id']
+                    self.detail_tab_creations += 1
                 return
             try:
                 self._responses.put(value, timeout=.1)
@@ -520,6 +616,10 @@ class NativeChromeConnector:
         self._writer.start()
         try:
             init_params = {'cdp_url': self.cdp_url, 'test_origin': self._test_origin}
+            if self._site_profile != 'boss':
+                init_params['site_profile'] = self._site_profile
+            if self._background is not None:
+                init_params['background'] = bool(self._background)
             if self._reuse_target_id:
                 init_params['reuse_target_id'] = self._reuse_target_id
             init_result = self._rpc('init', init_params, time.monotonic() + 15)
@@ -564,7 +664,7 @@ class NativeChromeConnector:
     def _rpc(self, op, params, deadline):
         try:
             return self._exchange(op, params, deadline)
-        except (ContextDestroyed, JobUnavailableError):
+        except (ContextDestroyed, JobUnavailableError, DetailPageTimeoutError):
             raise
         except CollectionStopped as exc:
             try:
@@ -602,12 +702,17 @@ class NativeChromeConnector:
         if self._stopped():
             raise CollectionStopped('COLLECTION_STOPPED')
         request_id = self._send(op, params)
+        ipc_deadline = deadline
+        if isinstance(params, dict):
+            raw_timeout_ms = params.get('timeout_ms')
+            if isinstance(raw_timeout_ms, (int, float)) and not isinstance(raw_timeout_ms, bool) and raw_timeout_ms > 0:
+                ipc_deadline = max(deadline, time.monotonic() + (float(raw_timeout_ms) / 1000.0) + IPC_TIMEOUT_BUFFER_SECONDS)
         while True:
             if self._stopped():
                 raise CollectionStopped('COLLECTION_STOPPED')
             if self._diagnostic_error:
                 raise RuntimeError(self._diagnostic_error)
-            remaining = deadline - time.monotonic()
+            remaining = ipc_deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError('IPC_TIMEOUT')
             try:
@@ -622,10 +727,18 @@ class NativeChromeConnector:
                 raise RuntimeError('IPC_PROTOCOL_ERROR')
             if 'error' in value:
                 code = value['error']
+                if isinstance(value.get('navigation_diagnostic'), dict):
+                    self.last_navigation_diagnostic = dict(value['navigation_diagnostic'])
                 if isinstance(code, str) and code.startswith('SAFETY:') and code[7:] in SAFETY_CODES:
                     raise SafetySignal(code[7:])
                 if code == 'DETAIL_REDIRECT_HOME':
                     raise JobUnavailableError('detail_redirect_home')
+                if code == 'DETAIL_LOGIN_WALL':
+                    raise JobUnavailableError('liepin_login_wall')
+                if code == 'DETAIL_OUTSIDE_ALLOWLIST':
+                    raise JobUnavailableError('page_outside_allowlist')
+                if code == 'DETAIL_TIMEOUT':
+                    raise DetailPageTimeoutError('detail_navigate_timeout')
                 # This one known read race is handled by _read using its original
                 # navigation deadline; keep the connection alive for that retry.
                 if code == 'CONTEXT_DESTROYED':
@@ -760,13 +873,118 @@ class NativeChromeConnector:
         if detail_failure is not None:
             raise detail_failure
 
-    def _read(self, script, deadline, *, retry=True):
+    def _read_tab(
+        self,
+        script,
+        deadline,
+        *,
+        tab: str = 'list',
+        expected_job_id: str = '',
+        retry: bool = True,
+        timeout_ms: int | None = None,
+        await_promise: bool | None = None,
+        soft_safety_return: bool = False,
+    ):
         if self._stopped():
             raise CollectionStopped('COLLECTION_STOPPED')
         if time.monotonic() >= deadline:
             raise TimeoutError('BOSS_PAGE_TIMEOUT')
+        effective_timeout_ms = (
+            max(1, int(timeout_ms))
+            if timeout_ms is not None
+            else max(1, int((deadline - time.monotonic()) * 1000))
+        )
+        params: dict = {
+            'script': script,
+            'phase': self._phase,
+            'timeout_ms': effective_timeout_ms,
+        }
+        if tab != 'list':
+            params['tab'] = tab
+        if expected_job_id:
+            params['expected_job_id'] = expected_job_id
+        if await_promise is not None:
+            params['await_promise'] = bool(await_promise)
+        if soft_safety_return or self._soft_safety_probe:
+            params['soft_safety_return'] = True
         try:
-            return self._rpc('evaluate', {'script': script, 'phase': self._phase, 'timeout_ms': max(1, int((deadline - time.monotonic()) * 1000))}, deadline)
+            return self._rpc('evaluate', params, deadline)
+        except ContextDestroyed as exc:
+            if not retry or self._context_retry_used:
+                raise
+            self._context_retry_used = True
+            if interruptible_wait(min(.05, max(0, deadline - time.monotonic())), self._stopped):
+                raise CollectionStopped('COLLECTION_STOPPED') from exc
+            return self._read_tab(
+                script,
+                deadline,
+                tab=tab,
+                expected_job_id=expected_job_id,
+                retry=False,
+                timeout_ms=timeout_ms,
+                await_promise=await_promise,
+                soft_safety_return=soft_safety_return,
+            )
+
+    def _navigate_tab(
+        self,
+        url: str,
+        deadline: float,
+        *,
+        tab: str = 'list',
+        expected_job_id: str = '',
+        background: bool | None = None,
+    ):
+        self._context_retry_used = False
+        params: dict = {
+            'url': url,
+            'phase': self._phase,
+            'timeout_ms': max(1, int((deadline - time.monotonic()) * 1000)),
+        }
+        if tab != 'list':
+            params['tab'] = tab
+        if expected_job_id:
+            params['expected_job_id'] = expected_job_id
+        if background is not None:
+            params['background'] = bool(background)
+        return self._rpc('navigate', params, deadline)
+
+    def _fill_search_tab(
+        self,
+        *,
+        input_selector: str,
+        button_selector: str,
+        keyword: str,
+        deadline: float,
+        tab: str = 'list',
+        use_cdp_fallback: bool = True,
+    ):
+        if self._stopped():
+            raise CollectionStopped('COLLECTION_STOPPED')
+        if time.monotonic() >= deadline:
+            raise TimeoutError('BOSS_PAGE_TIMEOUT')
+        params: dict = {
+            'input_selector': input_selector,
+            'button_selector': button_selector,
+            'keyword': keyword,
+            'phase': self._phase,
+            'timeout_ms': max(1, int((deadline - time.monotonic()) * 1000)),
+            'use_cdp_fallback': bool(use_cdp_fallback),
+        }
+        if tab != 'list':
+            params['tab'] = tab
+        return self._rpc('fill_search', params, deadline)
+
+    def _read(self, script, deadline, *, retry=True, soft_safety_return: bool = False):
+        if self._stopped():
+            raise CollectionStopped('COLLECTION_STOPPED')
+        if time.monotonic() >= deadline:
+            raise TimeoutError('BOSS_PAGE_TIMEOUT')
+        params: dict = {'script': script, 'phase': self._phase, 'timeout_ms': max(1, int((deadline - time.monotonic()) * 1000))}
+        if soft_safety_return or self._soft_safety_probe:
+            params['soft_safety_return'] = True
+        try:
+            return self._rpc('evaluate', params, deadline)
         except RuntimeError as exc:
             if str(exc) != 'CONTEXT_DESTROYED' or not retry or self._context_retry_used:
                 raise
@@ -774,10 +992,17 @@ class NativeChromeConnector:
             # Only this known read race, using the navigation's original budget.
             if interruptible_wait(min(.05, max(0, deadline - time.monotonic())), self._stopped):
                 raise CollectionStopped('COLLECTION_STOPPED') from exc
-            return self._read(script, deadline, retry=False)
+            return self._read(script, deadline, retry=False, soft_safety_return=soft_safety_return)
 
     def _safety(self, deadline):
-        signal = self._read(SAFETY_SCRIPT, deadline)
+        if self._risk_confirm_delay > 0:
+            self._soft_safety_probe = True
+            try:
+                signal = self._read(SAFETY_SCRIPT, deadline)
+            finally:
+                self._soft_safety_probe = False
+        else:
+            signal = self._read(SAFETY_SCRIPT, deadline)
         if signal and signal not in SAFETY_CODES:
             raise RuntimeError('IPC_PROTOCOL_ERROR')
         if not signal:

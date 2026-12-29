@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { routes } from '../router'
 
 describe('stage 4A routes', () => {
-  it('redirects root to /overview and keeps all six named routes reachable', () => {
+  it('redirects root to /overview and keeps all seven named routes reachable', () => {
     const rootRoute = routes.find(route => route.path === '/')
     expect(rootRoute?.redirect).toBe('/overview')
 
@@ -13,6 +13,7 @@ describe('stage 4A routes', () => {
       '/jobs',
       '/screening',
       '/board',
+      '/diagnostics',
       '/settings',
     ])
     expect(visible.map(route => route.meta?.title)).toEqual([
@@ -21,6 +22,7 @@ describe('stage 4A routes', () => {
       '岗位采集',
       '模型筛选',
       '岗位看板',
+      '复盘诊断',
       '设置',
     ])
   })

@@ -9,11 +9,13 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from backend.materials.interview_records import aggregated_exposed_gaps, interview_counts_for_jobs
 from backend.materials.repository import MaterialIntegrityError, job_material_eligible
 from backend.runtime_paths import UnsafeRuntimePath, guarded_child
 from backend.preparation.schemas import CLEANING_VERSION, PARSER_VERSION, PAYLOAD_SCHEMA_VERSION, REDACTION_VERSION, SharedPayload
 from backend.profiles.schemas import CandidateFacts, canonical_json, payload_hash
 from backend.reviews.input_builder import sha256_text
+from backend.sending.repository import ALLOWED_IMAGE_FALLBACK_CODES
 
 
 FACTS_MASTER_RESUME_ID = "__facts_master__"
@@ -202,15 +204,42 @@ def _sent_resume_ids(cx: sqlite3.Connection, job_id: int) -> set[str]:
         if not snapshot.get("send_images"):
             continue
         pages = snapshot.get("pages")
-        steps = cx.execute("SELECT kind,content_sha256,status FROM send_steps WHERE task_id=? ORDER BY ordinal", (task["id"],)).fetchall()
+        steps = cx.execute(
+            "SELECT kind,content_sha256,status,error_code FROM send_steps WHERE task_id=? ORDER BY ordinal",
+            (task["id"],),
+        ).fetchall()
         if not isinstance(pages, list) or not pages or len(steps) != len(pages) + 1:
-            raise MaterialIntegrityError("SEND_IMAGE_EVIDENCE_DRIFT")
-        if any(step["kind"] != "image" or step["status"] != "success" or step["content_sha256"] != page.get("sha256") for step, page in zip(steps[:-1], pages)):
             raise MaterialIntegrityError("SEND_IMAGE_EVIDENCE_DRIFT")
         if steps[-1]["kind"] != "text" or steps[-1]["status"] != "success":
             raise MaterialIntegrityError("SEND_IMAGE_EVIDENCE_DRIFT")
-        sent.add(str(task["resume_version_id"]))
+        image_steps = steps[:-1]
+        if any(
+            step["kind"] != "image" or step["content_sha256"] != page.get("sha256")
+            for step, page in zip(image_steps, pages)
+        ):
+            raise MaterialIntegrityError("SEND_IMAGE_EVIDENCE_DRIFT")
+        if all(step["status"] == "success" for step in image_steps):
+            sent.add(str(task["resume_version_id"]))
+            continue
+        failed_image_steps = [step for step in image_steps if step["status"] == "failed"]
+        if (
+            failed_image_steps
+            and all(step["status"] in {"success", "failed"} for step in image_steps)
+            and all(str(step["error_code"] or "") in ALLOWED_IMAGE_FALLBACK_CODES for step in failed_image_steps)
+        ):
+            continue
+        raise MaterialIntegrityError("SEND_IMAGE_EVIDENCE_DRIFT")
     return sent
+
+
+def _manual_applied_resume_ids(cx: sqlite3.Connection, job_id: int) -> set[str]:
+    rows = cx.execute(
+        """SELECT DISTINCT resume_version_id
+        FROM job_followup_status_versions
+        WHERE job_id=? AND resume_version_id IS NOT NULL""",
+        (job_id,),
+    ).fetchall()
+    return {str(row[0]) for row in rows if row[0]}
 
 
 def _eligible_job(cx: sqlite3.Connection, job_id: int) -> sqlite3.Row:
@@ -234,25 +263,68 @@ def _resumes(cx: sqlite3.Connection, job_id: int) -> tuple[sqlite3.Row, list[sql
     return job, rows, _sent_resume_ids(cx, job_id)
 
 
+def _latest_jd_hard_gaps(cx: sqlite3.Connection, job_id: int) -> list[str]:
+    row = cx.execute(
+        "SELECT jd_hard_gaps_json FROM review_items "
+        "WHERE job_id=? AND status='success' "
+        "ORDER BY finished_at DESC, id DESC LIMIT 1",
+        (job_id,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return []
+    try:
+        parsed = json.loads(str(row[0]))
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    gaps: list[str] = []
+    seen: set[str] = set()
+    for item in parsed:
+        if not isinstance(item, str):
+            continue
+        cleaned = item.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            gaps.append(cleaned)
+    return gaps
+
+
 def resume_options(path: Path, job_id: int, *, job_note: str = "") -> dict[str, Any]:
     with _read_only(path) as cx:
         job, rows, sent = _resumes(cx, job_id)
+        manual_applied = _manual_applied_resume_ids(cx, job_id)
+        jd_hard_gaps = _latest_jd_hard_gaps(cx, job_id)
         fact_row = cx.execute("SELECT id FROM candidate_fact_versions ORDER BY seq DESC LIMIT 1").fetchone()
         facts_fallback_available = fact_row is not None
-        options = [
-            {
-                "resume_version_id": str(row["id"]),
-                "created_at": str(row["created_at"]),
-                "has_image_send_record": str(row["id"]) in sent,
-                "send_note": "已附带简历页图发送" if str(row["id"]) in sent else "未记录简历发送",
-            }
-            for row in rows
-        ]
+        options = []
+        for row in rows:
+            rid = str(row["id"])
+            has_image = rid in sent
+            has_manual = rid in manual_applied
+            if has_image:
+                send_note = "已附带简历页图发送"
+            elif has_manual:
+                send_note = "已记录手动投递使用"
+            else:
+                send_note = "未记录简历发送"
+            options.append(
+                {
+                    "resume_version_id": rid,
+                    "created_at": str(row["created_at"]),
+                    "has_image_send_record": has_image,
+                    "has_manual_apply_record": has_manual,
+                    "is_submitted": has_image or has_manual,
+                    "send_note": send_note,
+                }
+            )
         preferred = next(
-            (item["resume_version_id"] for item in options if item["has_image_send_record"]),
+            (item["resume_version_id"] for item in options if item["is_submitted"]),
             options[0]["resume_version_id"] if options else (FACTS_MASTER_RESUME_ID if facts_fallback_available else None),
         )
         note_clean = job_note.strip()
+        past_exposed_gaps = aggregated_exposed_gaps(path, job_id)
+        record_count = interview_counts_for_jobs(path, [job_id]).get(job_id, 0)
         return {
             "job_id": job_id,
             "resumes": options,
@@ -262,6 +334,11 @@ def resume_options(path: Path, job_id: int, *, job_note: str = "") -> dict[str, 
             "job_availability": str(job["availability"]),
             "has_job_note": bool(note_clean),
             "job_note_preview": note_clean[:120],
+            "jd_hard_gaps": jd_hard_gaps,
+            "has_jd_hard_gaps": bool(jd_hard_gaps),
+            "past_exposed_gaps": past_exposed_gaps,
+            "has_past_exposed_gaps": bool(past_exposed_gaps),
+            "interview_record_count": record_count,
         }
 
 
@@ -441,29 +518,70 @@ def _hidden_css_classes(html: str) -> set[str]:
     return hidden
 
 
-# Pin the reviewed template, including its local-only font faces and fixed CSS.
+# Pin the reviewed templates, including their local-only font faces and fixed CSS.
 # A future template change must be reviewed before gaining this permission.
 _VISUAL_MASTER_TEMPLATE_SHA256 = "5afc090efbf96e3fde18279b93667341f234b169339ddb3e94a17ebb6182bb25"
+_THEME_TEMPLATE_SHA256: dict[str, str] = {
+    "ink-compact": "f355c60431a21b0be9f9f36e9f2519b78b94f54a40363929f1b1c2e940835306",
+    "modern-slate": "71f911b8d7a0006be268ff7926c671d539225f89026cf269d11638d9414e2fa2",
+    "executive-pine": "69dbfd682b760f7fc775e87c7aea779606e3edc65d8f27205d2d44308506fa4e",
+}
 
 
 def _visual_master_emphasis(html: str, row: sqlite3.Row, template_root: Path, frozen: dict) -> frozenset[str] | None:
+    from backend.materials.presentation import COLORS, FACES
+    from backend.materials.renderer import build_resume_markup, layout_css_vars, theme_layout_css_vars
+    from backend.materials.schemas import ReflowRequest
+    from backend.materials.themes import DEFAULT_RESUME_THEME_ID, get_theme_spec, resolve_theme_id
+
     content = json.loads(str(row["content_json"]))
+    layout = json.loads(str(row["layout_json"]))
+    page_fit = json.loads(str(row["artifact_json"])).get("page_fit")
+    if isinstance(page_fit, dict) and isinstance(page_fit.get("applied_layout"), dict) and page_fit["applied_layout"]:
+        layout = page_fit["applied_layout"]
+    theme_id = resolve_theme_id(layout.get("theme_id"))
+
+    if theme_id != DEFAULT_RESUME_THEME_ID:
+        trusted_root = Path(__file__).resolve().parents[2] / "templates"
+        if template_root.resolve() != trusted_root:
+            raise MaterialIntegrityError("RESUME_HTML_VISIBILITY_UNSUPPORTED")
+        spec = get_theme_spec(theme_id)
+        template = guarded_child(trusted_root, spec["template_filename"]).read_text(encoding="utf-8")
+        if sha256_text(template) != _THEME_TEMPLATE_SHA256[theme_id]:
+            raise MaterialIntegrityError("RESUME_HTML_VISIBILITY_UNSUPPORTED")
+        settings = ReflowRequest.model_validate({
+            "resume_version_id": row["id"],
+            "expected_current_resume_id": row["id"],
+            **{key: layout[key] for key in ("font_size_px", "line_height", "page_margin_mm")},
+            "theme_id": theme_id,
+        })
+        validated_layout = {
+            "font_size_px": settings.font_size_px,
+            "line_height": settings.line_height,
+            "page_margin_mm": settings.page_margin_mm,
+            "theme_id": theme_id,
+        }
+        expected = template.replace(
+            "{{LAYOUT_CSS}}", theme_layout_css_vars(validated_layout, theme_id)
+        ).replace(
+            "{{RESUME_BODY}}", build_resume_markup(content, theme_id=theme_id)
+        )
+        if html != expected:
+            raise MaterialIntegrityError("RESUME_HTML_VISIBILITY_UNSUPPORTED")
+        return frozenset(
+            f"font-weight:{weight};font-style:{style}"
+            for _, _, weight, style in FACES.values()
+            if weight != "400" or style != "normal"
+        )
+
     if frozen.get("visual_template") != "visual-master-v2" or content.get("visual_template") != "visual-master-v2":
         return None
-    from backend.materials.presentation import COLORS, FACES
-    from backend.materials.renderer import build_resume_markup, layout_css_vars
-    from backend.materials.schemas import ReflowRequest
-
     trusted_root = Path(__file__).resolve().parents[2] / "templates"
     if template_root.resolve() != trusted_root:
         raise MaterialIntegrityError("RESUME_HTML_VISIBILITY_UNSUPPORTED")
     template = guarded_child(trusted_root, "resume_visual_master_v2.html").read_text(encoding="utf-8")
     if sha256_text(template) != _VISUAL_MASTER_TEMPLATE_SHA256:
         raise MaterialIntegrityError("RESUME_HTML_VISIBILITY_UNSUPPORTED")
-    layout = json.loads(str(row["layout_json"]))
-    page_fit = json.loads(str(row["artifact_json"])).get("page_fit")
-    if isinstance(page_fit, dict) and isinstance(page_fit.get("applied_layout"), dict):
-        layout = page_fit["applied_layout"]
     settings = ReflowRequest.model_validate({"resume_version_id": row["id"], "expected_current_resume_id": row["id"],
         **{key: layout[key] for key in ("font_size_px", "line_height", "page_margin_mm")}})
     validated_layout = {
@@ -582,6 +700,8 @@ def prepare_interview(
     extra_context: str = "",
     job_note: str = "",
     include_job_note: bool = False,
+    include_jd_hard_gaps: bool = False,
+    include_past_exposed_gaps: bool = False,
 ) -> dict[str, Any]:
     if (
         interview_round not in ROUND_LABELS
@@ -590,8 +710,15 @@ def prepare_interview(
         or duration_minutes not in {15, 30, 45}
     ):
         raise MaterialIntegrityError("INTERVIEW_SETTINGS_INVALID")
+    jd_hard_gaps: list[str] = []
+    past_exposed_gaps: list[str] = []
     with _read_only(path) as cx:
         job, rows, sent = _resumes(cx, job_id)
+        manual_applied = _manual_applied_resume_ids(cx, job_id)
+        if include_jd_hard_gaps:
+            jd_hard_gaps = _latest_jd_hard_gaps(cx, job_id)
+        if include_past_exposed_gaps:
+            past_exposed_gaps = aggregated_exposed_gaps(path, job_id)
         if resume_version_id == FACTS_MASTER_RESUME_ID:
             jd, prep_id = _load_validated_jd(
                 cx,
@@ -605,6 +732,7 @@ def prepare_interview(
             resume_source = "facts_master"
             resume_source_label = "候选人真实事实母版，尚未生成本岗定制简历"
             has_image_send_record = False
+            has_manual_apply_record = False
             send_note = "未生成定制简历，使用事实母版"
         else:
             row = next((item for item in rows if item["id"] == resume_version_id), None)
@@ -634,14 +762,31 @@ def prepare_interview(
             resume_source = "tailored_resume"
             resume_source_label = "本岗定制简历实际可见正文"
             has_image_send_record = resume_version_id in sent
-            send_note = "已附带简历页图发送" if has_image_send_record else "未记录简历发送"
+            has_manual_apply_record = resume_version_id in manual_applied
+            if has_image_send_record:
+                send_note = "已附带简历页图发送"
+            elif has_manual_apply_record:
+                send_note = "已记录手动投递使用"
+            else:
+                send_note = "未记录简历发送"
     extra_lines: list[str] = []
     clean_extra = extra_context.strip()
     clean_note = job_note.strip() if include_job_note else ""
+    clean_gaps = jd_hard_gaps if include_jd_hard_gaps else []
+    clean_past_gaps = past_exposed_gaps if include_past_exposed_gaps else []
     if clean_extra:
-        extra_lines.append(f"- 补充关注重点：{clean_extra}" if clean_note else clean_extra)
+        extra_lines.append(
+            f"- 补充关注重点：{clean_extra}" if (clean_note or clean_gaps or clean_past_gaps) else clean_extra
+        )
     if clean_note:
         extra_lines.append(f"- 岗位备注：{clean_note}")
+    if clean_gaps:
+        extra_lines.append(f"- 精筛识别的 JD 硬缺口（供重点考察应对与补救思路）：{'；'.join(clean_gaps)}")
+    if clean_past_gaps:
+        extra_lines.append(
+            "- 本岗过往面试暴露短板：请针对以下历史薄弱点做定向追问和压力测试，核验候选人是否已真正掌握，"
+            f"严禁为候选人虚构或美化经历。短板清单：{'；'.join(clean_past_gaps)}"
+        )
     extra_context_block = ("\n\n## 7. 本轮补充背景\n" + "\n".join(extra_lines)) if extra_lines else ""
 
     round_label = ROUND_LABELS[interview_round]
@@ -677,6 +822,8 @@ def prepare_interview(
         "resume_version_id": resume_version_id,
         "shared_jd_preparation_id": prep_id,
         "has_image_send_record": has_image_send_record,
+        "has_manual_apply_record": has_manual_apply_record,
+        "is_submitted": has_image_send_record or has_manual_apply_record,
         "send_note": send_note,
         "interview_round": interview_round,
         "resume_source": resume_source,

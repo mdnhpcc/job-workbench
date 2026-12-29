@@ -418,13 +418,13 @@ describe('PDF content editor', () => {
     expect(facts.section_order).toBeUndefined()
   })
 
-  it('shows tab save status and lightweight selection notice without jump button on CandidateProfileView', () => {
+  it('shows tab save status and selection notice with jump button on CandidateProfileView', () => {
     expect(view).toContain(':label="`事实资料（${factId ? \'已保存\' : \'待保存\'}）`"')
     expect(view).toContain(':label="`求职偏好（${preferenceId ? \'已保存\' : \'待保存\'}）`"')
     expect(view).toContain(':label="`简历选择（${selectionReady ? \'已保存\' : \'待保存\'}）`"')
     expect(view).toContain('v-if="factId && !selectionReady"')
     expect(view).toContain('已完成事实资料，还需在「简历选择」页签确认显示数量并保存，才能在岗位看板生成定制简历。')
-    expect(view).not.toContain('前往简历选择')
-    expect(view).not.toContain("active = 'selection'")
+    expect(view).toContain('立即前往简历选择 →')
+    expect(view).toContain("@click=\"active = 'selection'\"")
   })
 })

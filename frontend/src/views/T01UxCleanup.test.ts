@@ -161,6 +161,7 @@ function makeSummary(overrides: Partial<OverviewSummary> = {}): OverviewSummary 
         awaiting_reply: 0,
         communicating: 0,
         interviewable: 0,
+        offer: 0,
         rejected: 0,
         hidden: 0,
         early_exit: 1,
@@ -321,7 +322,7 @@ describe('T0-1 UX cleanup', () => {
       })
       const initialText = collectText(root)
       expect(initialText).toContain('预筛淘汰 1')
-      expect(initialText).toContain('1. 导入简历并保存候选人资料与偏好')
+      expect(initialText).toContain('1. 导入简历并保存候选人资料与偏好（含简历选择确认）')
       expect(initialText).toContain('2. 配置模型 API Key（实测约 ¥0.01/次）')
       expect(initialText).toContain('3. 前往采集首批目标岗位')
       expect(initialText).not.toContain('示例沙盒')
@@ -334,8 +335,12 @@ describe('T0-1 UX cleanup', () => {
 
       const expandedText = collectText(root)
       expect(expandedText).toContain('DeepSeek')
-      expect(expandedText).toContain('硅基流动')
-      expect(expandedText).toContain('火山方舟')
+      expect(expandedText).toContain('通义千问')
+      expect(expandedText).toContain('智谱 GLM')
+      expect(expandedText).toContain('Kimi')
+      expect(expandedText).toContain('自定义 OpenAI 兼容接口')
+      expect(expandedText).toContain('如火山方舟、硅基流动等')
+      expect(expandedText).not.toContain('在预设中选择硅基流动')
 
       const dismissBtn = findNodes(root, n => n.tag === 'button' && collectText(n).trim() === '暂不提示')[0]
       ;(dismissBtn.props.onClick as () => void)()

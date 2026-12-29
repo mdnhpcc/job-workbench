@@ -27,7 +27,7 @@ def validate_snapshot(search: dict, *, stored: bool = False) -> None:
         raise ValueError("LEGACY_SEARCH_REQUIRES_NEW_TASK")
     from backend.collection.schemas import SearchSnapshot
     fields = {key: value for key, value in search.items() if key != SNAPSHOT_CITY_CODE}
-    SearchSnapshot.model_validate(fields, context={"frozen_city": stored or SNAPSHOT_CITY_CODE in search})
+    SearchSnapshot.model_validate(fields, context={"platform": "boss", "frozen_city": stored or SNAPSHOT_CITY_CODE in search})
 
 
 def selected_filters(search: dict) -> dict[str, list[tuple[str, str]]]:

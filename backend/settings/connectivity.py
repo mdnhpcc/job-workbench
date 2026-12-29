@@ -6,7 +6,9 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
+import sys
 import uuid
 from collections.abc import Callable
 from contextlib import closing
@@ -17,8 +19,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
+from backend.collection.adapters import default_registry
 from backend.collection.repository import quota_date
-from backend.collection.schemas import CollectionSettings
 from backend.db import connect
 from backend.model_provider import _http_transport
 from backend.runtime_paths import guarded_child
@@ -62,8 +64,27 @@ def validate_chrome_cdp_url(raw: str) -> str:
     return f"http://{parsed.hostname}:{port}"
 
 
+def current_os_family(platform_name: str | None = None) -> str:
+    """Return normalized OS family identifier: 'windows', 'darwin', or 'linux'."""
+    raw = (platform_name if platform_name is not None else sys.platform).strip().lower()
+    if raw in {"win32", "nt", "windows"} or raw.startswith("win"):
+        return "windows"
+    if raw == "darwin" or raw.startswith("darwin"):
+        return "darwin"
+    return "linux"
+
+
+def shell_label_for_os(os_family: str) -> str:
+    """Return user-facing shell label for the given OS family."""
+    if os_family == "windows":
+        return "Windows PowerShell"
+    if os_family == "darwin":
+        return "终端（Terminal）"
+    return "终端（Shell）"
+
+
 def detect_chrome_executable() -> Path | None:
-    """Detect an installed Google Chrome executable from standard Windows paths or PATH."""
+    """Detect an installed Google Chrome executable from standard Windows/macOS paths or PATH."""
     seen: set[str] = set()
     candidates: list[Path] = []
 
@@ -79,7 +100,12 @@ def detect_chrome_executable() -> Path | None:
         seen.add(key)
         candidates.append(Path(text))
 
-    if os.name == "nt":
+    if sys.platform == "darwin":
+        _add(Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
+        _add(Path.home() / "Applications" / "Google Chrome.app" / "Contents" / "MacOS" / "Google Chrome")
+        _add(Path("/Applications/Chromium.app/Contents/MacOS/Chromium"))
+        _add(Path.home() / "Applications" / "Chromium.app" / "Contents" / "MacOS" / "Chromium")
+    elif os.name == "nt":
         for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
             base = os.environ.get(env_key, "").strip()
             if base:
@@ -106,16 +132,36 @@ def build_chrome_launch_command(
     project_root: Path,
     *,
     chrome_executable: Path | None = None,
+    platform_name: str | None = None,
 ) -> str:
-    """Return the PowerShell Start-Process command for the dedicated Chrome CDP profile."""
-    profile_dir = str(project_root / "work" / "chrome-cdp-profile").replace("'", "''")
-    resolved_chrome = chrome_executable if chrome_executable is not None else detect_chrome_executable()
-    if resolved_chrome is not None:
-        escaped_exe = str(resolved_chrome).replace("'", "''")
-        target = f"'{escaped_exe}'"
+    """Return a platform-appropriate command to launch the dedicated Chrome CDP profile."""
+    os_family = current_os_family(platform_name)
+    if chrome_executable is not None:
+        resolved_chrome: Path | None = chrome_executable
+    elif platform_name is None or os_family == current_os_family():
+        resolved_chrome = detect_chrome_executable()
     else:
-        target = "chrome"
-    return f"Start-Process {target} -ArgumentList '--remote-debugging-port={port}', '--user-data-dir=\"{profile_dir}\"'"
+        resolved_chrome = None
+
+    if os_family == "windows":
+        profile_dir = str(project_root / "work" / "chrome-cdp-profile").replace("'", "''")
+        if resolved_chrome is not None:
+            escaped_exe = str(resolved_chrome).replace("'", "''")
+            target = f"'{escaped_exe}'"
+        else:
+            target = "chrome"
+        return f"Start-Process {target} -ArgumentList '--remote-debugging-port={port}', '--user-data-dir=\"{profile_dir}\"'"
+
+    profile_path = str(project_root / "work" / "chrome-cdp-profile")
+    if os_family == "darwin":
+        exe_str = (
+            str(resolved_chrome)
+            if resolved_chrome is not None
+            else "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        )
+    else:
+        exe_str = str(resolved_chrome) if resolved_chrome is not None else "google-chrome"
+    return f"{shlex.quote(exe_str)} --remote-debugging-port={port} {shlex.quote(f'--user-data-dir={profile_path}')}"
 
 
 class ChromeCdpStore:
@@ -161,6 +207,7 @@ class ChromeCdpStore:
             cdp_url = DEFAULT_CHROME_CDP_URL
             source = "default"
         port = int(urlsplit(cdp_url).port or 9223)
+        os_family = current_os_family()
         return {
             "cdp_url": cdp_url,
             "source": source,
@@ -169,6 +216,8 @@ class ChromeCdpStore:
             "default_cdp_url": DEFAULT_CHROME_CDP_URL,
             "port": port,
             "launch_command": build_chrome_launch_command(port, self.project_root),
+            "os_family": os_family,
+            "shell_label": shell_label_for_os(os_family),
         }
 
     def effective_url(self) -> str:
@@ -502,12 +551,14 @@ def _warning_level(used: int, limit: int) -> str:
     return "normal"
 
 
-def _read_collection_limits(cx) -> tuple[int, int]:
-    defaults = CollectionSettings()
-    default_list = int(defaults.daily_list_limit)
-    default_detail = int(defaults.daily_detail_limit)
+def _read_collection_limits(cx, platform: str = "boss") -> tuple[int, int]:
+    adapter = default_registry().get(platform)
+    defaults = adapter.default_settings()
+    default_list = int(defaults["daily_list_limit"])
+    default_detail = int(defaults["daily_detail_limit"])
     row = cx.execute(
-        "SELECT settings_snapshot_json FROM collection_tasks ORDER BY created_at DESC, id DESC LIMIT 1"
+        "SELECT settings_snapshot_json FROM collection_tasks WHERE platform=? ORDER BY created_at DESC, id DESC LIMIT 1",
+        (adapter.platform,),
     ).fetchone()
     if row is None:
         return default_list, default_detail
@@ -697,47 +748,63 @@ def sample_batch_interval(policy: dict[str, Any], *, rng: random.Random | None =
     return max(float(lo), min(float(hi), float(raw)))
 
 
-def read_boss_activity_today(
+def read_platform_activity_today(
     db_path: Path,
     *,
+    platform: str = "boss",
     clock=None,
     daily_send_limit: int | None = None,
 ) -> dict[str, Any]:
-    """Read today's BOSS interaction counts and warning thresholds from SQLite."""
+    """Read today's interaction counts, per-platform limits, and warning thresholds from SQLite."""
+    adapter = default_registry().get(platform)
+    platform_key = adapter.platform
+    supports_sending = bool(adapter.capabilities.get("can_send_via_connector"))
     day = quota_date(clock)
     with closing(connect(db_path)) as cx:
         list_used = int(
             cx.execute(
-                "SELECT count(*) FROM collection_batches b JOIN collection_tasks t ON t.id=b.task_id WHERE t.platform='boss' AND b.quota_date=?",
-                (day,),
+                "SELECT count(*) FROM collection_batches b JOIN collection_tasks t ON t.id=b.task_id WHERE t.platform=? AND b.quota_date=?",
+                (platform_key, day),
             ).fetchone()[0]
         )
         detail_used = int(
             cx.execute(
-                "SELECT count(*) FROM collection_detail_attempts a JOIN collection_tasks t ON t.id=a.task_id WHERE t.platform='boss' AND a.quota_date=?",
-                (day,),
+                "SELECT count(*) FROM collection_detail_attempts a JOIN collection_tasks t ON t.id=a.task_id WHERE t.platform=? AND a.quota_date=?",
+                (platform_key, day),
             ).fetchone()[0]
         )
         jobs_added_today = int(
             cx.execute(
-                "SELECT count(*) FROM jobs WHERE platform='boss' AND substr(created_at, 1, 10)=?",
-                (day,),
+                "SELECT count(*) FROM jobs WHERE platform=? AND substr(created_at, 1, 10)=?",
+                (platform_key, day),
             ).fetchone()[0]
         )
-        sent_today = int(
-            cx.execute(
-                "SELECT count(*) FROM send_tasks WHERE status='sent' AND substr(COALESCE(finished_at, updated_at), 1, 10)=?",
-                (day,),
-            ).fetchone()[0]
-        )
-        list_limit, detail_limit = _read_collection_limits(cx)
+        if supports_sending:
+            sent_today = int(
+                cx.execute(
+                    "SELECT count(*) FROM send_tasks WHERE status='sent' AND substr(COALESCE(finished_at, updated_at), 1, 10)=?",
+                    (day,),
+                ).fetchone()[0]
+            )
+        else:
+            sent_today = 0
+        list_limit, detail_limit = _read_collection_limits(cx, platform=platform_key)
 
-    sent_limit = (
-        daily_send_limit
-        if isinstance(daily_send_limit, int) and not isinstance(daily_send_limit, bool) and daily_send_limit > 0
-        else DEFAULT_DAILY_SEND_LIMIT
-    )
+    if supports_sending:
+        sent_limit = (
+            daily_send_limit
+            if isinstance(daily_send_limit, int) and not isinstance(daily_send_limit, bool) and daily_send_limit > 0
+            else DEFAULT_DAILY_SEND_LIMIT
+        )
+        sent_level = _warning_level(sent_today, sent_limit)
+    else:
+        sent_limit = 0
+        sent_level = "normal"
+
     return {
+        "platform": platform_key,
+        "display_name": adapter.display_name,
+        "supports_sending": supports_sending,
         "date": day,
         "list_used": list_used,
         "list_limit": list_limit,
@@ -748,5 +815,24 @@ def read_boss_activity_today(
         "jobs_added_today": jobs_added_today,
         "sent_today": sent_today,
         "sent_limit": sent_limit,
-        "sent_level": _warning_level(sent_today, sent_limit),
+        "sent_level": sent_level,
     }
+
+
+def read_boss_activity_today(
+    db_path: Path,
+    *,
+    clock=None,
+    daily_send_limit: int | None = None,
+) -> dict[str, Any]:
+    """Read today's BOSS interaction counts and warning thresholds from SQLite."""
+    summary = read_platform_activity_today(
+        db_path,
+        platform="boss",
+        clock=clock,
+        daily_send_limit=daily_send_limit,
+    )
+    summary.pop("platform", None)
+    summary.pop("display_name", None)
+    summary.pop("supports_sending", None)
+    return summary

@@ -433,8 +433,8 @@ def test_screening_board_option2_overview_parity_and_notes_recovery(tmp_path: Pa
         expected = 2 if status_key == "pending_contact" else 1
         assert page["total"] == expected
         assert restored["funnel"]["status_counts"][status_key] == page["total"]
-    assert restored["funnel"]["active_jobs"] == 10
-    assert restored["funnel"]["screened_jobs"] == 8
+    assert restored["funnel"]["active_jobs"] == len(BOARD_STATUS_KEYS) + 3
+    assert restored["funnel"]["screened_jobs"] == len(BOARD_STATUS_KEYS) + 1
     assert len(restored["recent_hr_replies"]) == 2
 
 

@@ -40,6 +40,15 @@ from backend.materials.input_builder import (
     build_resume_user_message,
 )
 from backend.materials.interview import prepare_interview, resume_options
+from backend.materials.interview_records import (
+    aggregated_exposed_gaps,
+    assert_job_exists,
+    create_interview_record,
+    delete_interview_record,
+    extract_exposed_gaps,
+    list_interview_records,
+    update_interview_record,
+)
 from backend.materials.materializer import assert_verbatim, content_choice, materialize_resume
 from backend.materials.page_fit import (
     _clean_layout,
@@ -60,11 +69,12 @@ from backend.materials.prompts import (
 )
 from backend.materials.renderer import MaterialRenderError, ResumeRenderer
 from backend.materials.repository import MaterialConflict, MaterialIntegrityError, MaterialRepository
+from backend.materials.themes import DEFAULT_RESUME_THEME_ID, resolve_theme_id
 from backend.model_provider import ModelProviderError
 from backend.observability import RuntimeObservability, prompt_fingerprint
 from backend.profiles.schemas import DEFAULT_SECTION_ORDER, canonical_json, validate_section_order
 from backend.reviews.input_builder import sha256_text
-from backend.runtime_paths import guarded_child
+from backend.runtime_paths import UnsafeRuntimePath, guarded_child
 
 MAX_ITEM_ATTEMPTS = 3
 CONSECUTIVE_TRANSIENT_BREAK_THRESHOLD = 3
@@ -328,6 +338,8 @@ class MaterialService:
         self,
         frozen: dict[str, Any],
         request_id: str | None = None,
+        *,
+        ingest_mode: str = "",
     ) -> tuple[ResumeChoice | None, dict[str, list[str]] | None, dict[str, Any], int, list[str]]:
         """Invoke Resume Selection v2.0 (high first, 1x low pinpoint correction without echoing raw draft)."""
         model_payload, id_maps = build_resume_model_payload(frozen)
@@ -349,6 +361,7 @@ class MaterialService:
                 ref_id=ref_id,
                 attempt=attempt,
                 stage="material",
+                ingest_mode=ingest_mode,
             ),
             0,
             0,
@@ -383,6 +396,7 @@ class MaterialService:
                         ref_id=ref_id,
                         attempt=attempt,
                         stage="material",
+                        ingest_mode=ingest_mode,
                     ),
                     attempts,
                     transient_retries,
@@ -423,8 +437,9 @@ class MaterialService:
         request_id: str | None = None,
         *,
         stop_event: threading.Event | None = None,
+        ingest_mode: str = "",
     ) -> tuple[GreetingChoice | None, int, list[str], str]:
-        """Invoke standalone Greeting v2.0 (high first, 1x low pinpoint correction without draft echo)."""
+        """Invoke standalone Greeting v2.0 (low by default, 1x low pinpoint correction without draft echo)."""
         model_payload, short_to_uuid = build_greeting_model_payload(frozen)
         sys_prompt = build_greeting_system_prompt_for_payload(model_payload)
         usr_msg = build_greeting_user_message(model_payload)
@@ -436,13 +451,14 @@ class MaterialService:
                 sys_prompt,
                 usr_msg,
                 model_payload,
-                reasoning_effort="high",
+                reasoning_effort="low",
                 thinking_enabled=True,
                 prompt_version=GREETING_PROMPT_READABLE_VERSION,
                 flags=flags,
                 ref_id=ref_id,
                 attempt=attempt,
                 stage="greeting",
+                ingest_mode=ingest_mode,
             ),
             0,
             0,
@@ -485,6 +501,7 @@ class MaterialService:
                         ref_id=ref_id,
                         attempt=attempt,
                         stage="greeting",
+                        ingest_mode=ingest_mode,
                     ),
                     attempts,
                     transient_retries,
@@ -535,7 +552,13 @@ class MaterialService:
         correction_count = 0
         try:
             frozen = self.repository.validate_frozen(row)
-            choice, correction_count, errs, _ = self._invoke_greeting(frozen, row["id"], stop_event=stop_event)
+            ingest_mode = str(row.get("ingest_mode") or "")
+            choice, correction_count, errs, _ = self._invoke_greeting(
+                frozen,
+                row["id"],
+                stop_event=stop_event,
+                ingest_mode=ingest_mode,
+            )
             if choice is None:
                 code = errs[0] if errs else "GREETING_OUTPUT_INVALID"
                 self.repository.mark_part_failure(row["id"], "greeting", code)
@@ -590,7 +613,7 @@ class MaterialService:
                 batch_id=source_batch_id or (requests[0]["id"] if requests else ""),
                 phase="started",
                 total_items=len(requests),
-                reasoning_effort="high",
+                reasoning_effort="low",
             )
 
         def record(outcome: str, reason: str) -> None:
@@ -770,9 +793,14 @@ class MaterialService:
             else:
                 resume_choice = content_choice(content)
         else:
+            ingest_mode = str(row.get("ingest_mode") or "")
             if request_kind != "greeting" and row["resume_status"] not in {"success", "skipped"}:
                 try:
-                    resume_choice, priority_tiers, id_maps, resume_corr, resume_errors = self._invoke(frozen, row["id"])
+                    resume_choice, priority_tiers, id_maps, resume_corr, resume_errors = self._invoke(
+                        frozen,
+                        row["id"],
+                        ingest_mode=ingest_mode,
+                    )
                     correction_count = max(correction_count, resume_corr)
                     content = materialize_resume(frozen, resume_choice) if resume_choice is not None else None
                     if content is not None:
@@ -782,7 +810,11 @@ class MaterialService:
                     content = None
             if request_kind != "resume" and row["greeting_status"] not in {"success", "skipped"}:
                 try:
-                    greeting_choice, greeting_corr, greeting_errors, _ = self._invoke_greeting(frozen, row["id"])
+                    greeting_choice, greeting_corr, greeting_errors, _ = self._invoke_greeting(
+                        frozen,
+                        row["id"],
+                        ingest_mode=ingest_mode,
+                    )
                     correction_count = max(correction_count, greeting_corr)
                 except Exception as exc:
                     greeting_choice = None
@@ -921,9 +953,14 @@ class MaterialService:
                 with transaction(self.repository.path) as cx:
                     protected = cx.execute(
                         """SELECT 1 FROM send_tasks t WHERE t.resume_version_id=? AND
-                        (t.status IN ('pending','running','interrupted','needs_review') OR EXISTS
-                        (SELECT 1 FROM send_steps s WHERE s.task_id=t.id AND s.kind='image' AND s.status='success')) LIMIT 1""",
-                        (resume_id,),
+                        (t.status IN ('pending','running','interrupted','needs_review','paused') OR EXISTS
+                        (SELECT 1 FROM send_steps s WHERE s.task_id=t.id AND s.kind='image' AND s.status='success'))
+                        UNION
+                        SELECT 1 FROM job_followup_status_versions f WHERE f.resume_version_id=?
+                        UNION
+                        SELECT 1 FROM job_interview_records ir WHERE ir.resume_version_id=?
+                        LIMIT 1""",
+                        (resume_id, resume_id, resume_id),
                     ).fetchone()
                     if protected:
                         continue
@@ -1049,9 +1086,14 @@ class MaterialService:
             )
             fresh_id = fresh_request["id"]
             fresh_frozen = fresh_request["frozen_input"]
+            fresh_ingest_mode = str(fresh_request.get("ingest_mode") or request.get("ingest_mode") or "")
             correction_count = 0
             try:
-                choice, correction_count, errs, _ = self._invoke_greeting(fresh_frozen, fresh_id)
+                choice, correction_count, errs, _ = self._invoke_greeting(
+                    fresh_frozen,
+                    fresh_id,
+                    ingest_mode=fresh_ingest_mode,
+                )
             except ModelProviderError as exc:
                 self.repository.mark_part_failure(fresh_id, "greeting", exc.code)
                 self.repository.finish(fresh_id, correction_count)
@@ -1080,10 +1122,19 @@ class MaterialService:
             return published
 
         frozen = request["frozen_input"]
+        req_ingest_mode = str(request.get("ingest_mode") or "")
         try:
-            choice, _, errs, _ = self._invoke_greeting(frozen, request_id)
+            choice, _, errs, _ = self._invoke_greeting(
+                frozen,
+                request_id,
+                ingest_mode=req_ingest_mode,
+            )
         except ModelProviderError as exc:
             raise MaterialIntegrityError(exc.code) from exc
+        except (MaterialIntegrityError, MaterialConflict):
+            raise
+        except Exception as exc:
+            raise MaterialIntegrityError(self._error_code(exc)) from exc
         if choice is None:
             raise MaterialIntegrityError(errs[0] if errs else "GREETING_OUTPUT_INVALID")
         status, _ = greeting_review(choice.text, allowed_urls=extract_user_allowed_urls(frozen))
@@ -1106,6 +1157,25 @@ class MaterialService:
         if current is None or current["id"] != expected_current:
             raise MaterialConflict("RESUME_VERSION_CONFLICT")
         frozen = self.repository.validate_frozen(old, require_current_job=False)
+        effective_layout = dict(layout)
+        if "theme_id" in effective_layout and effective_layout["theme_id"] is not None:
+            try:
+                resolved_theme = resolve_theme_id(effective_layout["theme_id"], strict=True)
+            except ValueError as exc:
+                raise MaterialIntegrityError("INVALID_RESUME_THEME") from exc
+        else:
+            applied_layout = resume.get("artifact", {}).get("page_fit", {}).get("applied_layout")
+            fallback_layout = old.get("layout")
+            inherited_source = (
+                applied_layout
+                if isinstance(applied_layout, dict) and applied_layout
+                else (fallback_layout if isinstance(fallback_layout, dict) else {})
+            )
+            resolved_theme = resolve_theme_id(inherited_source.get("theme_id"))
+        if resolved_theme == DEFAULT_RESUME_THEME_ID:
+            effective_layout.pop("theme_id", None)
+        else:
+            effective_layout["theme_id"] = resolved_theme
         reflow_kind = "both" if self.repository.latest_greeting(resume_id) is not None else "resume"
         item = self.repository.create_request(
             old["job_id"],
@@ -1115,7 +1185,7 @@ class MaterialService:
             request_kind=reflow_kind,
             parent_request_id=old["id"],
             parent_resume_version_id=resume_id,
-            layout=layout,
+            layout=effective_layout,
             frozen_override=frozen,
         )
         self.start()
@@ -1293,6 +1363,8 @@ class MaterialService:
         extra_context: str = "",
         job_note: str = "",
         include_job_note: bool = False,
+        include_jd_hard_gaps: bool = False,
+        include_past_exposed_gaps: bool = False,
     ) -> dict[str, Any]:
         return prepare_interview(
             self.repository.path,
@@ -1306,4 +1378,67 @@ class MaterialService:
             extra_context=extra_context,
             job_note=job_note,
             include_job_note=include_job_note,
+            include_jd_hard_gaps=include_jd_hard_gaps,
+            include_past_exposed_gaps=include_past_exposed_gaps,
         )
+
+    def list_interview_records(self, job_id: int) -> dict[str, Any]:
+        items = list_interview_records(self.repository.path, job_id)
+        return {
+            "job_id": job_id,
+            "items": items,
+            "aggregated_exposed_gaps": aggregated_exposed_gaps(self.repository.path, job_id),
+        }
+
+    def create_interview_record(
+        self,
+        job_id: int,
+        *,
+        round_name: str,
+        interview_at: str | None = None,
+        resume_version_id: str | None = None,
+        notes_text: str = "",
+        external_debrief_text: str = "",
+        exposed_gaps: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return create_interview_record(
+            self.repository.path,
+            job_id,
+            round_name=round_name,
+            interview_at=interview_at,
+            resume_version_id=resume_version_id,
+            notes_text=notes_text,
+            external_debrief_text=external_debrief_text,
+            exposed_gaps=exposed_gaps,
+        )
+
+    def update_interview_record(
+        self,
+        job_id: int,
+        record_id: int,
+        *,
+        round_name: str,
+        interview_at: str | None = None,
+        resume_version_id: str | None = None,
+        notes_text: str = "",
+        external_debrief_text: str = "",
+        exposed_gaps: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return update_interview_record(
+            self.repository.path,
+            job_id,
+            record_id,
+            round_name=round_name,
+            interview_at=interview_at,
+            resume_version_id=resume_version_id,
+            notes_text=notes_text,
+            external_debrief_text=external_debrief_text,
+            exposed_gaps=exposed_gaps,
+        )
+
+    def delete_interview_record(self, job_id: int, record_id: int) -> dict[str, Any]:
+        return delete_interview_record(self.repository.path, job_id, record_id)
+
+    def extract_interview_gaps(self, job_id: int, debrief_text: str) -> dict[str, Any]:
+        assert_job_exists(self.repository.path, job_id)
+        return {"exposed_gaps": extract_exposed_gaps(debrief_text)}

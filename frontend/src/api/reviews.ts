@@ -13,7 +13,11 @@ export const currentReviewBatch = () => api<ReviewBatch|null>('/api/reviews/batc
 export const reviewBatch = (id:string) => api<ReviewBatch>(`/api/reviews/batches/${encodeURIComponent(id)}`)
 export const reviewRecords = (page=1,pageSize=20) => api<ReviewRecordPage>(`/api/reviews/records?page=${page}&page_size=${pageSize}`)
 export const reviewItem = (id:number) => api<ReviewItemDetail>(`/api/reviews/items/${id}`)
-export const boardPage = (search:string,sort:string,page:number,pageSize:number,status:BoardStatus='pending_contact') => api<FollowupBoard>(`/api/reviews/board?search=${encodeURIComponent(search)}&sort=${encodeURIComponent(sort)}&page=${page}&page_size=${pageSize}&status=${encodeURIComponent(status)}`)
+export const boardPage = (search:string,sort:string,page:number,pageSize:number,status:BoardStatus='pending_contact',platform='') => {
+  const cleanPlatform = platform.trim().toLowerCase()
+  const platformQuery = cleanPlatform && cleanPlatform !== 'all' ? `&platform=${encodeURIComponent(cleanPlatform)}` : ''
+  return api<FollowupBoard>(`/api/reviews/board?search=${encodeURIComponent(search)}&sort=${encodeURIComponent(sort)}&page=${page}&page_size=${pageSize}&status=${encodeURIComponent(status)}${platformQuery}`)
+}
 export const policyState = () => api<PolicyState>('/api/reviews/policy')
 export const savePolicy = (payload:{expected_policy_id:string;threshold:number;single_day_off_adjustment:number;double_day_off_adjustment:number;alternate_weekends_adjustment:number;full_insurance_housing_fund_adjustment:number;bonus_preference_points:number;bonus_preference_cap:number}) => api<PolicyState>('/api/reviews/policy',{method:'POST',body:JSON.stringify(payload)})
 

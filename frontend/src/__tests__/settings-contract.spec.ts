@@ -6,6 +6,7 @@ import { ID_INJECTION_KEY } from 'element-plus'
 import { ApiError } from '../api/client'
 import SettingsView from '../views/SettingsView.vue'
 import settingsSource from '../views/SettingsView.vue?raw'
+import ChromeCdpCard from '../components/settings/ChromeCdpCard.vue'
 import modelProviderSource from '../components/settings/ModelProviderCard.vue?raw'
 import chromeCdpSource from '../components/settings/ChromeCdpCard.vue?raw'
 import blacklistSource from '../components/settings/CompanyBlacklistCard.vue?raw'
@@ -26,7 +27,7 @@ describe('settings contract', () => {
     expect(settingsSource).not.toContain('运行模式：disabled')
     expect(settingsSource).toContain("v-if=\"adapterMode === 'disabled'\"")
     expect(settingsSource).toContain('连接与模型')
-    expect(settingsSource).toContain('评分与看板')
+    expect(settingsSource).toContain('评分、看板与简历')
     expect(settingsSource).toContain('发送与监测安全')
     expect(settingsSource).toContain('route.query.tab')
 
@@ -47,7 +48,7 @@ describe('settings contract', () => {
     expect(html).not.toContain('运行模式：已禁用')
     expect(html).not.toContain('运行模式：disabled')
     expect(html).toContain('连接与模型')
-    expect(html).toContain('评分与看板')
+    expect(html).toContain('评分、看板与简历')
     expect(html).toContain('发送与监测安全')
     expect(html).toContain('看板与福利调整')
   })
@@ -66,18 +67,9 @@ describe('settings contract', () => {
     expect(chromeCdpSource).toContain('保存地址')
     expect(chromeCdpSource).toContain('恢复默认')
 
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/settings', component: SettingsView },
-        { path: '/jobs', component: { template: '<div />' } },
-      ],
-    })
-    await router.push('/settings?tab=connect')
-    await router.isReady()
+    expect(settingsSource).toContain('<ChromeCdpCard v-if="workspaceModeReady && bossConnectorEnabled" />')
 
-    const app = createSSRApp(SettingsView)
-    app.use(router)
+    const app = createSSRApp(ChromeCdpCard)
     app.provide(ID_INJECTION_KEY, { prefix: 400, current: 0 })
     const html = await renderToString(app)
     expect(html).toContain('本地 Chrome 连接')

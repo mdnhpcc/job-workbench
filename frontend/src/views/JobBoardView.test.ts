@@ -11,10 +11,14 @@ import boardToolbarSource from '../components/board/BoardToolbar.vue?raw'
 import boardJobCardSource from '../components/board/BoardJobCard.vue?raw'
 import boardHelpersSource from '../components/board/boardHelpers.ts?raw'
 import boardMonitorControllerSource from '../components/board/boardMonitorController.ts?raw'
+import boardTopNDialogSource from '../components/board/BoardTopNConfirmDialog.vue?raw'
 import {
   FOLLOWUP_ACTIONS_BY_STATUS,
+  buildBatchGreetingApproval,
   followupActionLabel,
+  resolveJobCapabilities,
   safeExternalJobUrl,
+  syncApprovedWithBoard,
 } from '../components/board/boardHelpers'
 import policySettingsSource from '../components/reviews/PolicySettings.vue?raw'
 import workspaceDrawerSource from '../components/board/JobWorkspaceDrawer.vue?raw'
@@ -171,7 +175,7 @@ describe('stage 4A Option A compact board cards, workspace drawer, and net-scree
   })
 
   it('uses model-match threshold copy, direct awaiting_reply->interviewable, undo/restore labels, and production temp-window notice', () => {
-    expect(boardToolbarSource).toContain('当前模型匹配分门槛：{{ data.policy.threshold }} 分 · 共 {{ data.total }} 个')
+    expect(boardToolbarSource).toContain('门槛 {{ data.policy.threshold }} · 共 {{ data.total }} 岗')
     expect(policySettingsSource).toContain('模型匹配分门槛')
     expect(policySettingsSource).toContain(':min="0" :max="100"')
     expect(policySettingsSource).toContain('推荐门槛按「模型匹配分（满分 100）」判定')
@@ -187,7 +191,9 @@ describe('stage 4A Option A compact board cards, workspace drawer, and net-scree
       'hidden',
     ])
     expect(FOLLOWUP_ACTIONS_BY_STATUS.communicating).toContain('restore')
-    expect(FOLLOWUP_ACTIONS_BY_STATUS.interviewable).toContain('restore')
+    expect(FOLLOWUP_ACTIONS_BY_STATUS.communicating).not.toContain('offer')
+    expect(FOLLOWUP_ACTIONS_BY_STATUS.interviewable).toEqual(['offer', 'rejected', 'restore', 'hidden'])
+    expect(FOLLOWUP_ACTIONS_BY_STATUS.offer).toEqual(['rejected', 'restore', 'hidden'])
     expect(FOLLOWUP_ACTIONS_BY_STATUS.rejected).toContain('restore')
     expect(FOLLOWUP_ACTIONS_BY_STATUS.hidden).toEqual(['restore'])
 
@@ -195,11 +201,142 @@ describe('stage 4A Option A compact board cards, workspace drawer, and net-scree
     expect(followupActionLabel('awaiting_reply', 'restore')).toBe('撤回上一步')
     expect(followupActionLabel('communicating', 'restore')).toBe('撤回上一步')
     expect(followupActionLabel('interviewable', 'restore')).toBe('撤回上一步')
+    expect(followupActionLabel('interviewable', 'offer')).toBe('标记已拿 Offer')
+    expect(followupActionLabel('offer', 'restore')).toBe('撤回上一步')
     expect(followupActionLabel('rejected', 'restore')).toBe('撤回上一步')
     expect(followupActionLabel('awaiting_reply', 'interviewable')).toBe('标记可面试')
+    expect(boardJobCardSource).toContain('interview_record_count')
+    expect(boardJobCardSource).toContain("emit('open-workspace', item, 'interview_archive')")
 
     expect(approvalSource).toContain("v-if=\"runtimeMode === 'production'\"")
     expect(approvalSource).toContain('发送时将在专用 Chrome 中自动打开后台标签页完成发送并安全关闭')
     expect(approvalSource).toContain('受 BOSS 单会话机制影响原聊天页可能短暂提示重连')
+  })
+
+  it('drives board card, workspace drawer, and Top-N skip summaries strictly from job capabilities with legacy fixture fallback', () => {
+    // Explicit capabilities respected
+    expect(
+      resolveJobCapabilities({
+        detail_url: 'https://www.liepin.com/job/1.shtml',
+        capabilities: {
+          can_open_source_url: true,
+          can_send_via_connector: false,
+          can_monitor_chat: false,
+        },
+      }),
+    ).toEqual({
+      can_open_source_url: true,
+      can_send_via_connector: false,
+      can_monitor_chat: false,
+    })
+
+    // Legacy fixtures without capabilities default safely
+    expect(
+      resolveJobCapabilities({ detail_url: 'https://www.zhipin.com/job_detail/1.html' }),
+    ).toEqual({
+      can_open_source_url: true,
+      can_send_via_connector: true,
+      can_monitor_chat: true,
+    })
+    expect(resolveJobCapabilities({ detail_url: '' })).toEqual({
+      can_open_source_url: false,
+      can_send_via_connector: true,
+      can_monitor_chat: true,
+    })
+
+    // Batch approval builder blocks unsupported jobs and accepts legacy fixtures
+    const unsupportedApproval = buildBatchGreetingApproval({
+      job_id: 9,
+      detail_url: 'https://www.liepin.com/job/9.shtml',
+      capabilities: {
+        can_open_source_url: true,
+        can_send_via_connector: false,
+        can_monitor_chat: false,
+      },
+      latest_greeting: { id: 'g9', text: '您好，期待沟通', review_status: 'ready' },
+      latest_resume_id: 'r9',
+    })
+    expect(unsupportedApproval).toBeNull()
+
+    const legacyApproval = buildBatchGreetingApproval({
+      job_id: 10,
+      detail_url: 'https://www.zhipin.com/job_detail/10.html',
+      latest_greeting: { id: 'g10', text: '您好，期待沟通', review_status: 'ready' },
+      latest_resume_id: 'r10',
+    })
+    expect(legacyApproval).toEqual({
+      job_id: 10,
+      resume_version_id: 'r10',
+      greeting_version_id: 'g10',
+      send_images: false,
+    })
+
+    // syncApprovedWithBoard removes jobs that no longer support connector sending
+    const synced = syncApprovedWithBoard(
+      {
+        9: { job_id: 9, resume_version_id: 'r9', greeting_version_id: 'g9', send_images: false },
+      },
+      {
+        page: 1,
+        page_size: 10,
+        total: 1,
+        policy: {
+          id: 'p1',
+          threshold: 65,
+          single_day_off_adjustment: -20,
+          double_day_off_adjustment: 0,
+          alternate_weekends_adjustment: 0,
+          full_insurance_housing_fund_adjustment: 0,
+          bonus_preference_points: 2,
+          bonus_preference_cap: 10,
+          aggregation_version: 'deterministic-sum-v2',
+          created_at: '2026-12-25',
+        },
+        items: [
+          {
+            review_item_id: 1,
+            job_id: 9,
+            job_ref: 'lp-9',
+            platform: 'liepin',
+            ingest_mode: 'manual',
+            capabilities: {
+              can_open_source_url: true,
+              can_send_via_connector: false,
+              can_monitor_chat: false,
+            },
+            title: '猎聘后端',
+            company: '测试公司',
+            availability: 'active',
+            detail_url: 'https://www.liepin.com/job/9.shtml',
+            reviewed_at: '2026-12-25',
+            review: { decision_type: 'full', base_score: 80, primary_reason: '匹配' },
+            projection: {
+              base_score: 80,
+              benefit_adjustment: 0,
+              bonus_adjustment: 0,
+              total_adjustment: 0,
+              final_score: 80,
+              excluded_by_bottom_line: false,
+              eligible: true,
+              threshold: 65,
+            },
+            latest_failure: null,
+            has_updates: false,
+            send_type: null,
+            latest_greeting: { id: 'g9', text: '您好，期待沟通', review_status: 'ready' },
+            latest_resume_id: 'r9',
+            followup: { status: 'pending_contact', version_seq: 0, status_updated_at: null },
+          },
+        ],
+      },
+    )
+    expect(synced).toEqual({})
+
+    expect(boardJobCardSource).toContain('resolveJobCapabilities(props.item)')
+    expect(boardJobCardSource).toContain(':disabled="!canOpenSourceUrl"')
+    expect(boardJobCardSource).toContain(':disabled="!canSendViaConnector"')
+    expect(boardJobCardSource).toContain('v-if="canMonitorChat"')
+    expect(workspaceDrawerSource).toContain(':can-send-via-connector="resolveJobCapabilities(job).can_send_via_connector"')
+    expect(boardTopNDialogSource).toContain('skippedUnsupportedCount')
   })
 })

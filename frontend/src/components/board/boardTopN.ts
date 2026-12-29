@@ -3,7 +3,7 @@ import type { BoardStatus, FollowupBoard } from '../../api/reviews'
 import type { BoardItem } from '../../types/reviews'
 import type { ApprovalItem, Followup, SendTask } from '../../types/sending'
 import { readSessionState, writeSessionState } from '../../utils/viewState'
-import { buildBatchGreetingApproval } from './boardHelpers'
+import { buildBatchGreetingApproval, resolveJobCapabilities } from './boardHelpers'
 
 export type BoardJobItem = BoardItem & { followup: Followup }
 export type TopNActionKind = 'greeting' | 'send'
@@ -73,6 +73,7 @@ export interface TopNGreetingPreview {
   requestedCount: number
   search: string
   sort: string
+  platform?: string
   boardTotal: number
   items: BoardJobItem[]
   existingReadyCount: number
@@ -89,9 +90,11 @@ export interface TopNSendPreview {
   requestedCount: number
   search: string
   sort: string
+  platform?: string
   boardTotal: number
   scannedCount: number
   items: TopNSendCandidate[]
+  skippedUnsupportedCount: number
   skippedNoGreetingCount: number
   skippedActiveTaskCount: number
 }
@@ -104,28 +107,41 @@ export type FetchBoardPageFn = (
   page: number,
   pageSize: number,
   status?: BoardStatus,
+  platform?: string,
 ) => Promise<FollowupBoard>
 
 export async function collectTopNGreetingCandidates(params: {
   requestedCount: number
   search: string
   sort: string
+  platform?: string
   fetchBoardPage: FetchBoardPageFn
 }): Promise<TopNGreetingPreview> {
   const targetCount = clampTopN(params.requestedCount)
+  const normalizedPlatform = (params.platform ?? '').trim().toLowerCase()
+  const activePlatform = normalizedPlatform && normalizedPlatform !== 'all' ? normalizedPlatform : ''
   const items: BoardJobItem[] = []
   const seen = new Set<number>()
   let boardTotal = 0
   let page = 1
 
   while (items.length < targetCount && page <= MAX_SCAN_PAGES) {
-    const resp = await params.fetchBoardPage(
-      params.search,
-      params.sort,
-      page,
-      TOP_N_FETCH_PAGE_SIZE,
-      'pending_contact',
-    )
+    const resp = activePlatform
+      ? await params.fetchBoardPage(
+          params.search,
+          params.sort,
+          page,
+          TOP_N_FETCH_PAGE_SIZE,
+          'pending_contact',
+          activePlatform,
+        )
+      : await params.fetchBoardPage(
+          params.search,
+          params.sort,
+          page,
+          TOP_N_FETCH_PAGE_SIZE,
+          'pending_contact',
+        )
     boardTotal = resp.total
     for (const item of resp.items) {
       if (seen.has(item.job_id)) continue
@@ -146,6 +162,7 @@ export async function collectTopNGreetingCandidates(params: {
     requestedCount: targetCount,
     search: params.search,
     sort: params.sort,
+    ...(activePlatform ? { platform: activePlatform } : {}),
     boardTotal,
     items,
     existingReadyCount,
@@ -156,10 +173,13 @@ export async function collectTopNSendCandidates(params: {
   requestedCount: number
   search: string
   sort: string
+  platform?: string
   fetchBoardPage: FetchBoardPageFn
   fetchRecentSending: () => Promise<SendTask[]>
 }): Promise<TopNSendPreview> {
   const targetCount = clampTopN(params.requestedCount)
+  const normalizedPlatform = (params.platform ?? '').trim().toLowerCase()
+  const activePlatform = normalizedPlatform && normalizedPlatform !== 'all' ? normalizedPlatform : ''
   const recentTasks = await params.fetchRecentSending()
   const blockedJobIds = collectBlockedSendJobIds(Array.isArray(recentTasks) ? recentTasks : [])
 
@@ -167,23 +187,37 @@ export async function collectTopNSendCandidates(params: {
   const seen = new Set<number>()
   let boardTotal = 0
   let scannedCount = 0
+  let skippedUnsupportedCount = 0
   let skippedNoGreetingCount = 0
   let skippedActiveTaskCount = 0
   let page = 1
 
   while (items.length < targetCount && page <= MAX_SCAN_PAGES) {
-    const resp = await params.fetchBoardPage(
-      params.search,
-      params.sort,
-      page,
-      TOP_N_FETCH_PAGE_SIZE,
-      'pending_contact',
-    )
+    const resp = activePlatform
+      ? await params.fetchBoardPage(
+          params.search,
+          params.sort,
+          page,
+          TOP_N_FETCH_PAGE_SIZE,
+          'pending_contact',
+          activePlatform,
+        )
+      : await params.fetchBoardPage(
+          params.search,
+          params.sort,
+          page,
+          TOP_N_FETCH_PAGE_SIZE,
+          'pending_contact',
+        )
     boardTotal = resp.total
     for (const item of resp.items) {
       if (seen.has(item.job_id)) continue
       seen.add(item.job_id)
       scannedCount += 1
+      if (!resolveJobCapabilities(item).can_send_via_connector) {
+        skippedUnsupportedCount += 1
+        continue
+      }
       if (blockedJobIds.has(item.job_id)) {
         skippedActiveTaskCount += 1
         continue
@@ -212,9 +246,11 @@ export async function collectTopNSendCandidates(params: {
     requestedCount: targetCount,
     search: params.search,
     sort: params.sort,
+    ...(activePlatform ? { platform: activePlatform } : {}),
     boardTotal,
     scannedCount,
     items,
+    skippedUnsupportedCount,
     skippedNoGreetingCount,
     skippedActiveTaskCount,
   }
@@ -225,6 +261,9 @@ export function formatEmptySendNotice(preview: TopNSendPreview): string {
     return '当前筛选条件下没有待沟通岗位，无法批量发送招呼语'
   }
   const reasons: string[] = []
+  if (preview.skippedUnsupportedCount > 0) {
+    reasons.push(`${preview.skippedUnsupportedCount} 岗暂不支持连接器发送`)
+  }
   if (preview.skippedNoGreetingCount > 0) {
     reasons.push(`${preview.skippedNoGreetingCount} 岗未备好可用招呼语`)
   }
@@ -241,6 +280,7 @@ export interface BoardTopNControllerDeps {
   getStatus: () => BoardStatus
   getSearch: () => string
   getSort: () => string
+  getPlatform?: () => string
   getMaterialMode: () => 'disabled' | 'fixture' | 'production'
   getSendMode: () => 'disabled' | 'fixture' | 'production'
   isBatchBusy: () => boolean
@@ -254,6 +294,7 @@ export interface BoardTopNControllerDeps {
 }
 
 export function createBoardTopNController(deps: BoardTopNControllerDeps) {
+  const getPlatform = () => (deps.getPlatform ? deps.getPlatform() : '')
   const topN = ref<number>(loadSavedTopN())
   const preparingKind = ref<TopNActionKind | null>(null)
   const submitting = ref(false)
@@ -288,6 +329,7 @@ export function createBoardTopNController(deps: BoardTopNControllerDeps) {
     topN.value = count
     const reqSearch = deps.getSearch()
     const reqSort = deps.getSort()
+    const reqPlatform = getPlatform()
     preparingKind.value = 'greeting'
     deps.clearError()
     try {
@@ -295,9 +337,15 @@ export function createBoardTopNController(deps: BoardTopNControllerDeps) {
         requestedCount: count,
         search: reqSearch,
         sort: reqSort,
+        platform: reqPlatform,
         fetchBoardPage: deps.fetchBoardPage,
       })
-      if (deps.getStatus() !== 'pending_contact' || deps.getSearch() !== reqSearch || deps.getSort() !== reqSort) {
+      if (
+        deps.getStatus() !== 'pending_contact' ||
+        deps.getSearch() !== reqSearch ||
+        deps.getSort() !== reqSort ||
+        getPlatform() !== reqPlatform
+      ) {
         return
       }
       if (!next.items.length) {
@@ -307,7 +355,12 @@ export function createBoardTopNController(deps: BoardTopNControllerDeps) {
       preview.value = next
       dialogOpen.value = true
     } catch (err) {
-      if (deps.getStatus() !== 'pending_contact' || deps.getSearch() !== reqSearch || deps.getSort() !== reqSort) {
+      if (
+        deps.getStatus() !== 'pending_contact' ||
+        deps.getSearch() !== reqSearch ||
+        deps.getSort() !== reqSort ||
+        getPlatform() !== reqPlatform
+      ) {
         return
       }
       deps.onError(err instanceof Error ? err.message : '读取前 N 岗列表失败')
@@ -330,6 +383,7 @@ export function createBoardTopNController(deps: BoardTopNControllerDeps) {
     topN.value = count
     const reqSearch = deps.getSearch()
     const reqSort = deps.getSort()
+    const reqPlatform = getPlatform()
     preparingKind.value = 'send'
     deps.clearError()
     try {
@@ -337,10 +391,16 @@ export function createBoardTopNController(deps: BoardTopNControllerDeps) {
         requestedCount: count,
         search: reqSearch,
         sort: reqSort,
+        platform: reqPlatform,
         fetchBoardPage: deps.fetchBoardPage,
         fetchRecentSending: deps.fetchRecentSending,
       })
-      if (deps.getStatus() !== 'pending_contact' || deps.getSearch() !== reqSearch || deps.getSort() !== reqSort) {
+      if (
+        deps.getStatus() !== 'pending_contact' ||
+        deps.getSearch() !== reqSearch ||
+        deps.getSort() !== reqSort ||
+        getPlatform() !== reqPlatform
+      ) {
         return
       }
       if (!next.items.length) {
@@ -350,7 +410,12 @@ export function createBoardTopNController(deps: BoardTopNControllerDeps) {
       preview.value = next
       dialogOpen.value = true
     } catch (err) {
-      if (deps.getStatus() !== 'pending_contact' || deps.getSearch() !== reqSearch || deps.getSort() !== reqSort) {
+      if (
+        deps.getStatus() !== 'pending_contact' ||
+        deps.getSearch() !== reqSearch ||
+        deps.getSort() !== reqSort ||
+        getPlatform() !== reqPlatform
+      ) {
         return
       }
       deps.onError(err instanceof Error ? err.message : '读取前 N 岗待发送列表失败')

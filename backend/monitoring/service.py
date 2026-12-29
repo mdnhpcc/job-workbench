@@ -304,7 +304,15 @@ def _load_historical_contacted_jobs(db_path: Path) -> list[dict[str, Any]]:
     """Load all BOSS jobs with prior contact history or non-pending follow-up status for same-company conflict checks."""
     if not db_path.is_file():
         return []
-    contacted_statuses = {"awaiting_reply", "communicating", "interviewable", "rejected", "hidden"}
+    contacted_statuses = {
+        "awaiting_reply",
+        "communicating",
+        "interviewable",
+        "interviewing",
+        "offer",
+        "rejected",
+        "hidden",
+    }
     historical: list[dict[str, Any]] = []
     with closing(connect(db_path)) as cx:
         rows = cx.execute(
@@ -634,6 +642,7 @@ class ChatMonitorService:
         adapter_mode: str = "disabled",
         observability: RuntimeObservability | None = None,
         clock: Callable[[], datetime] | None = None,
+        connector_enabled_provider: Callable[[], bool] | None = None,
     ):
         self.db_path = db_path
         self.policy_store = policy_store
@@ -646,8 +655,17 @@ class ChatMonitorService:
         self.adapter_mode = adapter_mode
         self.observability = observability
         self._clock = clock
+        self._connector_enabled_provider = connector_enabled_provider
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def _is_connector_enabled(self) -> bool:
+        if self._connector_enabled_provider is None:
+            return True
+        try:
+            return bool(self._connector_enabled_provider())
+        except Exception:
+            return False
 
     def _now(self) -> datetime:
         if self._clock is not None:
@@ -708,6 +726,22 @@ class ChatMonitorService:
         }
 
     def scan_now(self, *, trigger: str = "manual") -> dict[str, Any]:
+        if self.adapter_mode == "disabled":
+            if trigger == "manual":
+                raise ChatScanError(
+                    "MONITOR_MODE_DISABLED",
+                    "当前运行模式已禁用 BOSS 聊天回复扫描。",
+                )
+            return {"skipped": True, "reason": "MONITOR_MODE_DISABLED"}
+
+        if not self._is_connector_enabled():
+            if trigger == "manual":
+                raise ChatScanError(
+                    "CONNECTOR_DISABLED",
+                    "当前为纯净通用模式，未开启 BOSS 连接器，已跳过回复扫描。",
+                )
+            return {"skipped": True, "reason": "CONNECTOR_DISABLED"}
+
         policy = self.policy_store.read()
         state = self.state_store.read(clock=self._clock)
 
@@ -865,6 +899,8 @@ class ChatMonitorService:
 
     def _background_loop(self) -> None:
         while not self._stop_event.wait(30.0):
+            if not self._is_connector_enabled():
+                continue
             if self.adapter_mode != "production":
                 continue
             try:

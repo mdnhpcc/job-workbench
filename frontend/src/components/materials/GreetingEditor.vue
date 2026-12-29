@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { ElAlert, ElButton, ElInput } from 'element-plus'
+import { ElAlert, ElButton, ElInput, ElMessage } from 'element-plus'
 import { editGreeting, materialConfig, regenerateGreeting } from '../../api/materials'
 import type { GreetingVersion, ResumeVersion } from '../../types/materials'
 import { materialErrorLabel } from '../../utils/labels'
 
 const props = defineProps<{
+  jobId?: number
   requestId: string | null
   resume?: ResumeVersion | null
   greeting: GreetingVersion | null
@@ -15,13 +16,26 @@ const emit = defineEmits<{ saved: [] }>()
 const text = ref('')
 const busy = ref(false)
 const error = ref('')
+const copyMessage = ref('')
 
 watch(
   () => props.greeting,
-  value => {
+  (value, prev) => {
     text.value = value?.text ?? ''
+    if (value?.id !== prev?.id) {
+      error.value = ''
+      copyMessage.value = ''
+    }
   },
   { immediate: true },
+)
+
+watch(
+  [() => props.jobId, () => props.requestId],
+  () => {
+    error.value = ''
+    copyMessage.value = ''
+  },
 )
 
 const fallbackModelAvailable = ref(false)
@@ -41,7 +55,7 @@ async function loadModelConfig() {
 onMounted(loadModelConfig)
 
 async function save() {
-  if (!props.requestId || !props.greeting) return
+  if (busy.value || !props.requestId || !props.greeting) return
   busy.value = true
   error.value = ''
   try {
@@ -57,6 +71,18 @@ async function save() {
     error.value = e instanceof Error ? materialErrorLabel(e.message) : '保存失败'
   } finally {
     busy.value = false
+  }
+}
+
+async function copyGreeting() {
+  if (!text.value.trim()) return
+  try {
+    await navigator.clipboard.writeText(text.value)
+    copyMessage.value = '已复制招呼语'
+    ElMessage.success('已复制招呼语')
+  } catch {
+    copyMessage.value = '复制失败，请手动选中复制'
+    ElMessage.error('复制失败，请手动选中复制')
   }
 }
 
@@ -100,16 +126,27 @@ async function regenerate() {
       <el-button :loading="busy" :disabled="!requestId || !greeting || !text.trim()" @click="save">
         保存新版本
       </el-button>
+      <el-button :disabled="!text.trim()" @click="copyGreeting">
+        一键复制招呼语
+      </el-button>
       <el-button :loading="busy" :disabled="!canRegenerate || !requestId" @click="regenerate">
         单独重生招呼语
       </el-button>
     </div>
+    <p v-if="copyMessage" class="copy-status" role="status">{{ copyMessage }}</p>
   </section>
 </template>
 <style scoped>
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+}
+
+.copy-status {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #475569;
 }
 </style>

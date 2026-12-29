@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -237,7 +238,14 @@ class RuntimeObservability:
         self.retention_days = max(1, int(retention_days))
         self.max_diagnostic_entries = max(1, int(max_diagnostic_entries))
         self._lock = threading.Lock()
+        self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
         self._log_filename = "runtime-events.jsonl"
+
+    def register_listener(self, listener: Callable[[str, dict[str, Any]], None]) -> None:
+        """Register an in-process listener invoked with (event_type, sanitized_payload)."""
+        with self._lock:
+            if listener not in self._listeners:
+                self._listeners.append(listener)
 
     @property
     def logs_dir(self) -> Path | None:
@@ -285,23 +293,36 @@ class RuntimeObservability:
         """Emit one sanitized JSONL event. Never raises to callers on disk I/O errors."""
         try:
             payload = sanitize_event_payload(event_type, fields)
-            active = self._active_log_path()
-            if active is None:
-                return False
-            record = {
-                "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-                "event": event_type,
-                **payload,
-            }
-            encoded = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-            with self._lock:
-                logs = active.parent
-                self._rotate_if_needed(logs, active, len(encoded))
-                with active.open("ab") as stream:
-                    stream.write(encoded)
-            return True
         except Exception:
             return False
+
+        written = False
+        try:
+            active = self._active_log_path()
+            if active is not None:
+                record = {
+                    "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                    "event": event_type,
+                    **payload,
+                }
+                encoded = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+                with self._lock:
+                    logs = active.parent
+                    self._rotate_if_needed(logs, active, len(encoded))
+                    with active.open("ab") as stream:
+                        stream.write(encoded)
+                written = True
+        except Exception:
+            written = False
+
+        with self._lock:
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener(event_type, dict(payload))
+            except Exception:
+                pass
+        return written
 
     def log_model_call(self, **fields: Any) -> bool:
         return self.emit("model_call", **fields)

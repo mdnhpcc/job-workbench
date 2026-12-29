@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ElAlert, ElCard, ElMessage } from 'element-plus'
+import { ElAlert, ElButton, ElCard, ElMessage } from 'element-plus'
 import ReviewSelection from '../components/reviews/ReviewSelection.vue'
 import ReviewProgress from '../components/reviews/ReviewProgress.vue'
 import ReviewResult from '../components/reviews/ReviewResult.vue'
@@ -28,50 +28,25 @@ import type {
   ReviewRecordPage,
 } from '../types/reviews'
 import { runtimeModeLabel } from '../utils/labels'
-import { readSessionState, writeSessionState } from '../utils/viewState'
-
-interface ScreeningViewState {
-  mode: 'checked' | 'quantity'
-  quantity: number
-  reasoningEffort: 'low' | 'high'
-  autoGenerateGreetings: boolean
-  hideOutOfSalaryRange: boolean
-  recordsPage: number
-  recordsPageSize: number
-}
+import {
+  MANUAL_JOB_INGESTED_EVENT,
+  openManualPasteDialog,
+  type ManualJobIngestedEventDetail,
+} from '../utils/manualPasteEvents'
+import {
+  DEFAULT_SCREENING_STATE,
+  VALID_RECORDS_PAGE_SIZES,
+  loadScreeningViewState,
+  saveScreeningViewState,
+} from '../utils/screeningPrefs'
 
 const SCREENING_STATE_KEY = 'jw:view:screening'
-const VALID_RECORDS_PAGE_SIZES = new Set([10, 20, 50])
-const DEFAULT_SCREENING_STATE: ScreeningViewState = {
-  mode: 'quantity',
-  quantity: 2,
-  reasoningEffort: 'high',
+const initialScreeningState = loadScreeningViewState(SCREENING_STATE_KEY, {
+  ...DEFAULT_SCREENING_STATE,
   autoGenerateGreetings: true,
   hideOutOfSalaryRange: true,
-  recordsPage: 1,
   recordsPageSize: 10,
-}
-
-function loadInitialScreeningState(): ScreeningViewState {
-  const saved = readSessionState<Partial<ScreeningViewState>>(SCREENING_STATE_KEY, DEFAULT_SCREENING_STATE)
-  const rawQty = Number(saved?.quantity)
-  const validQty = Number.isInteger(rawQty) && rawQty >= 1 && rawQty <= 50 ? rawQty : DEFAULT_SCREENING_STATE.quantity
-  const rawPage = Number(saved?.recordsPage)
-  const validPage = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : DEFAULT_SCREENING_STATE.recordsPage
-  const rawPageSize = Number(saved?.recordsPageSize)
-  const validPageSize = VALID_RECORDS_PAGE_SIZES.has(rawPageSize) ? rawPageSize : DEFAULT_SCREENING_STATE.recordsPageSize
-  return {
-    mode: saved?.mode === 'checked' || saved?.mode === 'quantity' ? saved.mode : DEFAULT_SCREENING_STATE.mode,
-    quantity: validQty,
-    reasoningEffort: saved?.reasoningEffort === 'low' || saved?.reasoningEffort === 'high' ? saved.reasoningEffort : DEFAULT_SCREENING_STATE.reasoningEffort,
-    autoGenerateGreetings: typeof saved?.autoGenerateGreetings === 'boolean' ? saved.autoGenerateGreetings : DEFAULT_SCREENING_STATE.autoGenerateGreetings,
-    hideOutOfSalaryRange: typeof saved?.hideOutOfSalaryRange === 'boolean' ? saved.hideOutOfSalaryRange : DEFAULT_SCREENING_STATE.hideOutOfSalaryRange,
-    recordsPage: validPage,
-    recordsPageSize: validPageSize,
-  }
-}
-
-const initialScreeningState = loadInitialScreeningState()
+})
 
 const jobs = ref<ReviewCandidate[]>([])
 const selected = ref<number[]>([])
@@ -89,18 +64,18 @@ const recordsPageSize = ref(initialScreeningState.recordsPageSize)
 watch(
   [mode, quantity, reasoningEffort, autoGenerateGreetings, hideOutOfSalaryRange, recordsPage, recordsPageSize],
   ([nextMode, nextQty, nextEffort, nextAutoGreeting, nextHideSalary, nextRecordsPage, nextRecordsPageSize]) => {
-    const cleanQty = Number.isInteger(nextQty) && nextQty >= 1 && nextQty <= 50 ? nextQty : DEFAULT_SCREENING_STATE.quantity
-    const cleanPage = Number.isInteger(nextRecordsPage) && nextRecordsPage >= 1 ? nextRecordsPage : DEFAULT_SCREENING_STATE.recordsPage
-    const cleanPageSize = VALID_RECORDS_PAGE_SIZES.has(nextRecordsPageSize) ? nextRecordsPageSize : DEFAULT_SCREENING_STATE.recordsPageSize
-    writeSessionState<ScreeningViewState>(SCREENING_STATE_KEY, {
-      mode: nextMode,
-      quantity: cleanQty,
-      reasoningEffort: nextEffort,
-      autoGenerateGreetings: nextAutoGreeting,
-      hideOutOfSalaryRange: nextHideSalary,
-      recordsPage: cleanPage,
-      recordsPageSize: cleanPageSize,
-    })
+    saveScreeningViewState(
+      {
+        mode: nextMode,
+        quantity: nextQty,
+        reasoningEffort: nextEffort,
+        autoGenerateGreetings: nextAutoGreeting,
+        hideOutOfSalaryRange: nextHideSalary,
+        recordsPage: nextRecordsPage,
+        recordsPageSize: nextRecordsPageSize,
+      },
+      SCREENING_STATE_KEY,
+    )
   },
 )
 const detail = ref<ReviewItemDetail | null>(null)
@@ -313,7 +288,26 @@ async function start() {
   }
 }
 
+async function handleManualJobIngested(event?: Event) {
+  void loadCandidates()
+  const detailBatch = (event as CustomEvent<ManualJobIngestedEventDetail> | undefined)?.detail?.batch
+  const active = detailBatch ?? (await currentReviewBatch().catch(() => null))
+  if (active) {
+    const prevBatchId = batch.value?.id
+    batch.value = active
+    if (isReviewBatchActive(active)) {
+      if (timer === undefined || prevBatchId !== active.id) {
+        stopPolling()
+        timer = window.setTimeout(poll, 80)
+      }
+    }
+  }
+}
+
 onMounted(async () => {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(MANUAL_JOB_INGESTED_EVENT, handleManualJobIngested)
+  }
   try {
     const [config, providerCfg] = await Promise.all([
       reviewConfig(),
@@ -332,6 +326,9 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener(MANUAL_JOB_INGESTED_EVENT, handleManualJobIngested)
+  }
   candidateGate.invalidate()
   recordsGate.invalidate()
   detailGate.invalidate()
@@ -348,7 +345,14 @@ onBeforeUnmount(() => {
       :title="`运行模式：${runtimeModeLabel(runtimeMode)}。模型适配器已禁用。`"
     />
     <el-card shadow="never">
-      <template #header><b>选择岗位</b></template>
+      <template #header>
+        <div class="card-head-row">
+          <b>选择岗位</b>
+          <el-button size="small" type="primary" plain @click="openManualPasteDialog()">
+            粘贴岗位 JD
+          </el-button>
+        </div>
+      </template>
       <ReviewSelection
         :runtime-mode="runtimeMode"
         :jobs="jobs"
@@ -415,5 +419,12 @@ onBeforeUnmount(() => {
 
 .error {
   color: #b42318;
+}
+
+.card-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 </style>

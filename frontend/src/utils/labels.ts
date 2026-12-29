@@ -92,6 +92,9 @@ export const PREFILTER_REASON_LABELS: Record<string, string> = {
   headhunter_rejected: '猎头/代招',
   daily_or_hourly_rejected: '日结/时薪',
   inactive_hr_rejected: '长期不活跃（僵尸岗）',
+  irrelevant_title_rejected: '标题与关键词不相关',
+  detail_filtered: '详情二次过滤跳过',
+  unavailable_previously: '历史已标记不可用（停招/登录墙/越界）',
   kept_unknown_or_eligible: '通过初筛',
 }
 
@@ -168,6 +171,15 @@ export const MATERIAL_ERROR_LABELS: Record<string, string> = {
   MODEL_BALANCE_INSUFFICIENT: '模型账户余额不足，请检查账户状态。',
   MODEL_BAD_REQUEST: '模型请求参数异常，请重试。',
   MODEL_KEY_UNAVAILABLE: '请先在本地保存模型 API Key。',
+  INVALID_API_KEY: '模型 API Key 格式无效或为空白字符，请输入有效的密钥。',
+  LOCAL_REFLOW_FAILED: '本地排版重排失败，请调整参数或稍后重试。',
+  MATERIAL_GENERATION_FAILED: '定制材料生成失败，请稍后重试。',
+  GREETING_CORRECTION_REQUEST_FAILED: '招呼语格式纠错重试失败，请稍后重试。',
+  BOSS_LIST_PARSE_FAILED: 'BOSS 列表页面解析失败，请确认页面正常加载后重试。',
+  REAL_PLATFORM_NOT_AUTHORIZED: '真实平台操作尚未授权，已安全阻止。',
+  IPC_PROTOCOL_ERROR: '连接器通信协议异常，请重启采集或联系排查。',
+  CDP_DISCONNECTED: '与本地 Chrome 调试口连接已断开，请确认专用 Chrome 窗口仍在运行。',
+  zhilian_split_context_missing: '智联招聘双栏详情上下文缺失，请重试或切换列表刷新。',
   MODEL_PROVIDER_INVALID: '不支持的模型服务商预设，请从列表中重新选择。',
   MODEL_BASE_URL_REQUIRED: '请输入模型接口地址（Base URL）。',
   MODEL_BASE_URL_TOO_LONG: '模型接口地址长度不能超过 500 个字符。',
@@ -183,6 +195,7 @@ export const MATERIAL_ERROR_LABELS: Record<string, string> = {
   MODEL_MODE_MISMATCH: '当前运行模式与请求模式不一致。',
   CONSECUTIVE_TRANSIENT_FAILURES: '连续瞬时调用失败已触发熔断暂停。',
   BATCH_CIRCUIT_BROKEN: '批次因熔断机制已暂停。',
+  BATCH_STOPPED: '精筛批次已手动停止。',
   AUTO_GREETING_FAILED: '阶段二自动生成招呼语执行异常。',
   MATERIAL_INPUT_INCOMPLETE: '候选人资料、求职偏好、简历选择或岗位详情尚不完整，请先前往「候选人资料 → 简历选择」确认并保存后再生成。',
   DISPLAY_COUNTS_NOT_CONFIRMED: '请先前往「候选人资料 → 简历选择」确认工作经历/项目经历显示数量并保存。',
@@ -196,12 +209,16 @@ export const MATERIAL_ERROR_LABELS: Record<string, string> = {
   MATERIAL_VERSION_CHANGED: '材料已有更新版本，请刷新页面后重新选择。',
   VERSION_JOB_MISMATCH: '所选材料不属于当前岗位。',
   APPROVAL_INPUT_INVALID: '发送审批参数无效。',
+  PLATFORM_SEND_UNSUPPORTED: '当前岗位暂不支持通过连接器发送（非 BOSS 平台、手动占位岗位或缺少有效原帖链接），请复制招呼语后前往原平台人工投递。',
   VERSION_PAIR_ALREADY_SENT: '该组合版本已发送成功，系统阻止重复发送。',
   JOB_MATERIAL_REQUEST_ACTIVE: '当前岗位已有正在进行的生成或重排任务，请等待完成后再试。',
   RENDER_BROWSER_UNAVAILABLE: '未检测到可用的本机 Chrome 或 Edge 浏览器，请安装 Google Chrome 或 Microsoft Edge 后重试。',
-  VISUAL_MASTER_FONT_UNAVAILABLE: '未检测到系统所需字体（微软雅黑 / Arial），请确认系统字体可用或切换通用模板后重试。',
+  VISUAL_MASTER_FONT_UNAVAILABLE: '未检测到系统所需中文字体，请确认系统字体可用或切换其他简历模板后重试。',
   TEMPLATE_PLACEHOLDER_INVALID: '简历模板格式异常，无法完成渲染。',
   TEMPLATE_RESOURCE_BLOCKED: '简历模板包含受限外部资源，已安全阻断渲染。',
+  INVALID_RESUME_THEME: '所选简历模板主题不受支持，请重新选择。',
+  INVALID_RESUME_DEFAULTS: '默认排版参数超出允许范围（字号 11.0–15.0px，行距 1.22–1.65，页边距 8–22mm）。',
+  RESUME_DEFAULTS_STORE_UNAVAILABLE: '默认简历配置存储未初始化。',
   PDF_INSPECTION_FAILED: '定制简历 PDF 校验失败，请重试。',
   PDF_NOT_A4: '生成的简历页面尺寸不符合 A4 规范，请调整版面后重试。',
   PAGE_LIMIT_EXCEEDED: '当前版面设置超出两页上限，请调小字号、行距或页边距后重试。',
@@ -213,8 +230,9 @@ export const MATERIAL_ERROR_LABELS: Record<string, string> = {
   PROCESS_RESTARTED: '服务重启导致任务中断，请重新发起或继续。',
   REVIEW_BATCH_EXECUTION_FAILED: '精筛批次执行异常中断。',
   ITEM_ATTEMPT_LIMIT_REACHED: '单条任务已达最大重试次数。',
-  JOB_NOT_ACTIVE: '当前岗位未处于在招状态且非沟通中/可面试跟进状态，暂不可生成材料或准备面试。',
+  JOB_NOT_ACTIVE: '当前岗位未处于在招状态且非沟通中/可面试/已拿 Offer 跟进状态，暂不可生成材料或准备面试。',
   INTERVIEW_SETTINGS_INVALID: '模拟面试轮次、模式、追问强度或时长参数无效，请核对后重试。',
+  INTERVIEW_ROUND_NAME_REQUIRED: '请填写面试轮次名称（如技术一面、HR面）。',
   INTERVIEW_FACTS_MISSING: '尚未保存候选人事实库，请先前往「候选人资料」保存后再准备面试。',
   INTERVIEW_JD_VERSION_INVALID: '该岗位尚无可用的职位详情或准备缓存，请先刷新岗位详情后再试。',
   INTERVIEW_FACTS_DRIFT: '候选人事实库完整性校验异常，请重新保存候选人资料后再试。',
@@ -222,6 +240,27 @@ export const MATERIAL_ERROR_LABELS: Record<string, string> = {
   INTERVIEW_PREPARATION_DRIFT: '岗位准备缓存校验异常，请刷新岗位详情后再试。',
   INTERVIEW_PREPARATION_VERSION_DRIFT: '岗位准备缓存版本已过期，请刷新岗位详情后再试。',
   RESUME_JOB_OR_STATUS_INVALID: '所选简历版本不属于当前岗位或未处于可用状态，请刷新后重试。',
+  RESUME_BINDING_NOT_ALLOWED_FOR_STATUS: '当前跟进状态不支持绑定投递简历版本。',
+  RESUME_VERSION_INVALID_FOR_JOB: '所选定制简历版本不属于当前岗位或尚未生成成功，请刷新后重试。',
+  INVALID_WORKSPACE_MODE: '工作台模式开关参数无效，仅支持开启或关闭。',
+  WORKSPACE_MODE_STORE_UNAVAILABLE: '工作台模式配置存储未初始化。',
+  UNSAFE_EXPORT_PATH: '导出文件路径不在安全目录内，已阻止打开文件夹。',
+  RESUME_ARTIFACT_MISSING: '未找到该版本的 PDF 导出文件，请先重新生成或导出简历。',
+  JD_TEXT_TOO_SHORT: '粘贴的岗位 JD 内容过短（至少需要 20 个字），请补充完整职责或要求。',
+  JD_TEXT_TOO_LONG: '粘贴的岗位 JD 内容超出上限（最多 50000 字），请精简后重试。',
+  SOURCE_URL_TOO_LONG: '原帖链接长度不能超过 2000 个字符。',
+  INVALID_SOURCE_URL: '原帖链接格式无效，请输入有效的 http:// 或 https:// 网址。',
+  UNSUPPORTED_PLATFORM: '暂不支持该平台标识，请留空由系统自动识别。',
+  EXACT_URL_DUPLICATE_CANNOT_FORCE_CREATE: '检测到相同原帖链接的已有岗位，不支持强制新建重复记录，请选择复用已有岗位或更新详情。',
+  TARGET_JOB_MISMATCH: '指定的目标岗位不在当前重复匹配列表中，请刷新后重试。',
+  TARGET_JOB_REQUIRED: '当前未匹配到重复岗位，执行复用或更新详情时必须指定有效的目标岗位。',
+  TARGET_JOB_NOT_FOUND: '指定的目标岗位不存在，请刷新后重试。',
+  PREPARATION_CACHE_CONFLICT: '该岗位的共享职位描述缓存存在冲突，请刷新后重试。',
+  CLEANED_JD_INSUFFICIENT: '粘贴的 JD 有效正文内容不足，请粘贴完整的岗位职责或任职要求后再试。',
+  REDACTION_RETENTION_FAILED: '粘贴的 JD 脱敏后有效内容不足，请补充完整岗位正文后重试。',
+  PRIVACY_REMAINS: '粘贴的 JD 含有未能脱敏的敏感联系方式，请清理后重试。',
+  SOURCE_METADATA_DRIFT: '原岗位元数据校验不一致，请核对后重试。',
+  JOB_CLOSED: '粘贴的 JD 内容显示该岗位已关闭或失效，请核对后重试。',
 }
 
 export const SEND_ERROR_LABELS: Record<string, string> = {
@@ -249,6 +288,7 @@ export const SEND_ERROR_LABELS: Record<string, string> = {
   CDP_URL_REQUIRED: '请先配置本地 Chrome CDP 地址',
   LOOPBACK_CDP_REQUIRED: '仅支持本机回环 Chrome CDP 地址',
   SEND_TARGET_INVALID: '目标岗位链接或发送类型无效',
+  PLATFORM_SEND_UNSUPPORTED: '当前岗位暂不支持通过连接器发送（非 BOSS 平台、手动占位岗位或缺少有效原帖链接），请复制招呼语后前往原平台人工投递。',
   CDP_CONTEXT_MISSING: '未检测到本地 Chrome 浏览器上下文',
   IMAGE_MISSING: '简历页图文件缺失或格式无效',
   IMAGE_INPUT_MISSING: '未找到聊天窗口的图片上传控件',
@@ -257,6 +297,10 @@ export const SEND_ERROR_LABELS: Record<string, string> = {
   BOSS_ACTION_FAILED: 'BOSS 页面操作执行失败',
   CHROME_CDP_UNREACHABLE: '无法连接本地 Chrome 调试口，请确认已用调试端口启动专用 Chrome 并登录 BOSS 直聘',
   CHROME_CDP_DISCONNECTED: '与本地 Chrome 调试口连接已断开，请确认专用 Chrome 正常运行后重试',
+  CDP_DISCONNECTED: '与本地 Chrome 调试口连接已断开，请确认专用 Chrome 窗口仍在运行。',
+  IPC_PROTOCOL_ERROR: '连接器通信协议异常，请重启采集或联系排查。',
+  REAL_PLATFORM_NOT_AUTHORIZED: '真实平台操作尚未授权，已安全阻止。',
+  BOSS_LIST_PARSE_FAILED: 'BOSS 列表页面解析失败，请确认页面正常加载后重试。',
   PRESET_GREETING_SKIPPED_IMAGE: '已发出 BOSS 默认招呼语，跳过简历页图',
   BOSS_PAGE_TIMEOUT: 'BOSS 页面加载或元素响应超时，请检查网络或浏览器状态后重试',
   NODE_ENVIRONMENT_INVALID: '未检测到可用的 Node.js 22+ 运行环境，请安装 Node.js 22 或更高版本后重试',
@@ -268,6 +312,26 @@ export const SEND_ERROR_LABELS: Record<string, string> = {
   login_required: 'BOSS 登录态失效，请重新登录后再继续',
   account_abnormal: '检测到账号异常或受限提示，已暂停批次',
   RISK_COOLDOWN_ACTIVE: '账号风控冷却中，已暂停发送，请等待冷却结束或确认安全后手动解除',
+  RESUME_BINDING_NOT_ALLOWED_FOR_STATUS: '当前跟进状态不支持绑定投递简历版本。',
+  RESUME_VERSION_INVALID_FOR_JOB: '所选定制简历版本不属于当前岗位或尚未生成成功，请刷新后重试。',
+  INVALID_WORKSPACE_MODE: '工作台模式开关参数无效，仅支持开启或关闭。',
+  WORKSPACE_MODE_STORE_UNAVAILABLE: '工作台模式配置存储未初始化。',
+  UNSAFE_EXPORT_PATH: '导出文件路径不在安全目录内，已阻止打开文件夹。',
+  RESUME_ARTIFACT_MISSING: '未找到该版本的 PDF 导出文件，请先重新生成或导出简历。',
+  JD_TEXT_TOO_SHORT: '粘贴的岗位 JD 内容过短（至少需要 20 个字），请补充完整职责或要求。',
+  JD_TEXT_TOO_LONG: '粘贴的岗位 JD 内容超出上限（最多 50000 字），请精简后重试。',
+  SOURCE_URL_TOO_LONG: '原帖链接长度不能超过 2000 个字符。',
+  INVALID_SOURCE_URL: '原帖链接格式无效，请输入有效的 http:// 或 https:// 网址。',
+  UNSUPPORTED_PLATFORM: '暂不支持该平台标识，请留空由系统自动识别。',
+  EXACT_URL_DUPLICATE_CANNOT_FORCE_CREATE: '检测到相同原帖链接的已有岗位，不支持强制新建重复记录，请选择复用已有岗位或更新详情。',
+  TARGET_JOB_MISMATCH: '指定的目标岗位不在当前重复匹配列表中，请刷新后重试。',
+  TARGET_JOB_REQUIRED: '当前未匹配到重复岗位，执行复用或更新详情时必须指定有效的目标岗位。',
+  TARGET_JOB_NOT_FOUND: '指定的目标岗位不存在，请刷新后重试。',
+  PREPARATION_CACHE_CONFLICT: '该岗位的共享职位描述缓存存在冲突，请刷新后重试。',
+  CLEANED_JD_INSUFFICIENT: '粘贴的 JD 有效正文内容不足，请粘贴完整的岗位职责或任职要求后再试。',
+  REDACTION_RETENTION_FAILED: '粘贴的 JD 脱敏后有效内容不足，请补充完整岗位正文后重试。',
+  PRIVACY_REMAINS: '粘贴的 JD 含有未能脱敏的敏感联系方式，请清理后重试。',
+  SOURCE_METADATA_DRIFT: '原岗位元数据校验不一致，请核对后重试。',
 }
 
 export const SEND_NOTICE_LABELS: Record<string, string> = {
@@ -411,6 +475,24 @@ const COLLECTION_STOP_REASONS: Record<string, string> = {
   detail_runtime_exception: '岗位详情页脚本读取异常，已跳过该岗位',
   consecutive_detail_runtime_errors: '连续 3 个岗位详情页脚本异常，已安全中断（可点击「继续原任务」接着采集）',
   boss_search_empty_shell: 'BOSS 搜索页返回空壳页面（可能触发静默限流或页面未渲染），已安全暂停，请稍后重试',
+  liepin_login_wall_consecutive: '连续 5 个猎聘岗位触发登录墙，已自动暂停，请确认浏览器登录态后再继续',
+  job51_transient_timeout: '前程无忧请求临时超时，已安全中断（可点击「继续原任务」重试）',
+  job51_fetch_aborted_timeout: '前程无忧页内请求等待超时已中止，可点击「继续原任务」重试',
+  job51_empty_evaluate: '前程无忧页内请求未返回结果，已安全中断（可点击「继续原任务」重试）',
+  job51_transient_fetch_error: '前程无忧页内请求发生临时异常，已安全中断（可点击「继续原任务」重试）',
+  job51_ui_filter_failed: '前程无忧页面官方筛选项未能生效（可能页面加载较慢或筛选项结构变动），已安全暂停；请确认浏览器页面正常后点击「继续原任务」重试',
+  JOB51_RESPONSE_INVALID_JSON: '前程无忧返回数据不是合法 JSON，任务已安全停止',
+  JOB51_RESPONSE_INVALID_STRUCTURE: '前程无忧返回数据结构异常，任务已安全停止',
+  ZHILIAN_SEARCH_NOT_CONFIRMED: '智联招聘搜索结果未能在等待时间内确认更新，已安全停止',
+  ZHILIAN_SEARCH_CONTROLS_MISSING: '未找到智联招聘搜索框或搜索按钮，已安全停止',
+  ZHILIAN_SEARCH_SUBMIT_FAILED: '智联招聘搜索提交失败，已安全停止',
+  zhilian_split_click_miss: '智联招聘双栏列表未能点中目标岗位卡片，已跳过该岗位',
+  zhilian_split_detail_timeout: '智联招聘双栏右侧详情加载超时，已跳过该岗位',
+  zhilian_split_context_missing: '智联招聘双栏详情上下文缺失，请重试或切换列表刷新。',
+  BOSS_LIST_PARSE_FAILED: 'BOSS 列表页面解析失败，请确认页面正常加载后重试。',
+  REAL_PLATFORM_NOT_AUTHORIZED: '真实平台操作尚未授权，已安全阻止。',
+  IPC_PROTOCOL_ERROR: '连接器通信协议异常，请重启采集或联系排查。',
+  CDP_DISCONNECTED: '与本地 Chrome 调试口连接已断开，请确认专用 Chrome 窗口仍在运行。',
   RISK_COOLDOWN_ACTIVE: '账号风控冷却中，已暂停发起新的采集任务',
   LEGACY_SEARCH_REQUIRES_NEW_TASK: '旧版搜索条件不兼容，请创建新任务',
   safety_captcha: '检测到明确安全验证，采集已停止；请在浏览器中人工处理',
@@ -440,9 +522,44 @@ const BOSS_FILTER_REASONS: Record<string, string> = {
   BOSS_FILTER_UNVERIFIABLE: '无法核实平台实际选中条件',
 }
 
-export function collectionStopReasonLabel(reason?: string | null): string {
+export const JOB_UNAVAILABLE_REASON_LABELS: Record<string, string> = {
+  liepin_login_wall: '猎聘详情页触发登录墙，已跳过该岗位',
+  job_closed: '岗位已停招/下架，已跳过',
+  empty_jd: '岗位详情内容为空，已跳过',
+  cleaned_jd_insufficient: '岗位有效正文不足，已跳过',
+}
+
+export function jobUnavailableReasonLabel(reason?: string | null): string {
+  const clean = (reason ?? '').trim()
+  if (!clean) return ''
+  const key = clean.startsWith('job_unavailable:') ? clean.slice('job_unavailable:'.length) : clean
+  return Object.prototype.hasOwnProperty.call(JOB_UNAVAILABLE_REASON_LABELS, key)
+    ? JOB_UNAVAILABLE_REASON_LABELS[key]
+    : clean
+}
+
+export function collectionStopReasonLabel(reason?: string | null, platform?: string | null): string {
   const clean = (reason ?? '').trim()
   if (!clean) return '无'
+  if (
+    (platform === 'liepin' || platform === '51job' || platform === 'zhilian') &&
+    clean === 'safety_login_required'
+  ) {
+    return `${platformLabel(platform)}登录状态已失效，请重新登录后再采集`
+  }
+  if (clean.startsWith('ZHILIAN_SEARCH_SUBMIT_FAILED:')) {
+    return COLLECTION_STOP_REASONS.ZHILIAN_SEARCH_SUBMIT_FAILED
+  }
+  if (clean.startsWith('detail_filtered:')) {
+    const sub = clean.slice('detail_filtered:'.length).trim()
+    if (sub && Object.prototype.hasOwnProperty.call(PREFILTER_REASON_LABELS, sub)) {
+      return `详情二次过滤（${prefilterReasonLabel(sub)}）`
+    }
+    return PREFILTER_REASON_LABELS.detail_filtered
+  }
+  if (clean.startsWith('job_unavailable:')) {
+    return jobUnavailableReasonLabel(clean)
+  }
   const filterMessages = clean.split('|').map(part => {
     const match = /^(BOSS_FILTER_MISMATCH|BOSS_FILTER_UNVERIFIABLE)(?::([a-zA-Z,]+))?$/.exec(part)
     if (!match) return ''
@@ -456,6 +573,17 @@ export function collectionStopReasonLabel(reason?: string | null): string {
   const terminalMatch = /^connector_terminal:([A-Z0-9_]+):([a-z_]+):/.exec(clean)
   if (terminalMatch) {
     const [, code, op] = terminalMatch
+    if (
+      code === 'CDP_ENDPOINT_ERROR' ||
+      code === 'CDP_ENDPOINT_TIMEOUT' ||
+      code === 'CDP_ENDPOINT_STATUS' ||
+      code === 'CDP_WS_TIMEOUT'
+    ) {
+      return '未连接到专用 Chrome 调试窗口，请先前往「设置 → 连接与模型」按步骤启动专用 Chrome 并完成登录后再开始采集'
+    }
+    if (code === 'LOOPBACK_CDP_REQUIRED' || code === 'INVALID_WS_ADDRESS') {
+      return '本地 Chrome 调试地址配置无效，请前往「设置 → 连接与模型」检查并恢复默认地址后再试'
+    }
     if (code === 'CDP_TIMEOUT' && op === 'navigate') {
       return '页面加载超时导致连接中断，可点击「继续原任务」接着采集'
     }
@@ -587,20 +715,27 @@ export const RISK_COOLDOWN_REASON_LABELS: Record<string, string> = {
   safety_account_abnormal: '账号异常',
   daily_limit: '当日上限',
   safety_daily_limit: '当日上限',
+  liepin_login_wall_consecutive: '连续触发登录墙',
   PRESET_GREETING_POPUP_BLOCKED: '自动打招呼弹窗',
 }
 
 export function riskCooldownModuleLabel(module?: string | null): string {
   const clean = (module ?? '').trim()
-  if (!clean) return 'BOSS 交互'
+  if (!clean) return '平台交互'
   return Object.prototype.hasOwnProperty.call(RISK_COOLDOWN_MODULE_LABELS, clean)
     ? RISK_COOLDOWN_MODULE_LABELS[clean]
     : clean
 }
 
-export function riskCooldownReasonLabel(reason?: string | null): string {
+export function riskCooldownReasonLabel(reason?: string | null, platform?: string | null): string {
   const clean = (reason ?? '').trim()
   if (!clean) return '风控安全信号'
+  if (
+    (platform === 'liepin' || platform === '51job' || platform === 'zhilian') &&
+    (clean === 'login_required' || clean === 'safety_login_required')
+  ) {
+    return `${platformLabel(platform)}登录失效`
+  }
   return Object.prototype.hasOwnProperty.call(RISK_COOLDOWN_REASON_LABELS, clean)
     ? RISK_COOLDOWN_REASON_LABELS[clean]
     : clean
@@ -615,4 +750,102 @@ export function sendStepStatusLabel(status?: string | null, taskStatus?: string 
   return Object.prototype.hasOwnProperty.call(SEND_STEP_STATUS_LABELS, clean)
     ? SEND_STEP_STATUS_LABELS[clean]
     : '未知状态'
+}
+
+export const PLATFORM_LABELS: Record<string, string> = {
+  boss: 'BOSS直聘',
+  liepin: '猎聘',
+  zhilian: '智联招聘',
+  '51job': '前程无忧',
+  lagou: '拉勾',
+  maimai: '脉脉',
+  manual: '手动粘贴',
+  other: '其他平台',
+}
+
+export function platformLabel(platform?: string | null): string {
+  const clean = (platform ?? '').trim().toLowerCase()
+  if (!clean) return PLATFORM_LABELS.manual
+  return Object.prototype.hasOwnProperty.call(PLATFORM_LABELS, clean)
+    ? PLATFORM_LABELS[clean]
+    : PLATFORM_LABELS.other
+}
+
+const URL_PLATFORM_DOMAINS: Array<[string, string]> = [
+  ['zhipin.com', 'boss'],
+  ['liepin.com', 'liepin'],
+  ['zhaopin.com', 'zhilian'],
+  ['51job.com', '51job'],
+  ['lagou.com', 'lagou'],
+  ['maimai.cn', 'maimai'],
+]
+
+export function inferPlatformFromUrl(url?: string | null): string {
+  const trimmed = (url ?? '').trim()
+  if (!trimmed) return 'manual'
+  try {
+    const parsed = new URL(trimmed)
+    const protocol = parsed.protocol.toLowerCase()
+    if ((protocol !== 'http:' && protocol !== 'https:') || !parsed.hostname) {
+      return 'manual'
+    }
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
+    for (const [domain, platform] of URL_PLATFORM_DOMAINS) {
+      if (host === domain || host.endsWith(`.${domain}`)) {
+        return platform
+      }
+    }
+    return 'other'
+  } catch {
+    return 'manual'
+  }
+}
+
+export const MANUAL_INGEST_ERROR_LABELS: Record<string, string> = {
+  JD_TEXT_TOO_SHORT: '粘贴的岗位 JD 内容过短（至少需要 20 个字），请补充完整职责或要求。',
+  JD_TEXT_TOO_LONG: '粘贴的岗位 JD 内容超出上限（最多 50000 字），请精简后重试。',
+  SOURCE_URL_TOO_LONG: '原帖链接长度不能超过 2000 个字符。',
+  INVALID_SOURCE_URL: '原帖链接格式无效，请输入有效的 http:// 或 https:// 网址。',
+  UNSUPPORTED_PLATFORM: '暂不支持该平台标识，请留空由系统自动识别。',
+  EXACT_URL_DUPLICATE_CANNOT_FORCE_CREATE: '检测到相同原帖链接的已有岗位，不支持强制新建重复记录，请选择复用已有岗位或更新详情。',
+  TARGET_JOB_MISMATCH: '指定的目标岗位不在当前重复匹配列表中，请刷新后重试。',
+  TARGET_JOB_REQUIRED: '当前未匹配到重复岗位，执行复用或更新详情时必须指定有效的目标岗位。',
+  TARGET_JOB_NOT_FOUND: '指定的目标岗位不存在，请刷新后重试。',
+  PREPARATION_CACHE_CONFLICT: '该岗位的共享职位描述缓存存在冲突，请刷新后重试。',
+  CLEANED_JD_INSUFFICIENT: '粘贴的 JD 有效正文内容不足，请粘贴完整的岗位职责或任职要求后再试。',
+  REDACTION_RETENTION_FAILED: '粘贴的 JD 脱敏后有效内容不足，请补充完整岗位正文后重试。',
+  PRIVACY_REMAINS: '粘贴的 JD 含有未能脱敏的敏感联系方式，请清理后重试。',
+  SOURCE_METADATA_DRIFT: '原岗位元数据校验不一致，请核对后重试。',
+  JOB_CLOSED: '粘贴的 JD 内容显示该岗位已关闭或失效，请核对后重试。',
+  RESUME_BINDING_NOT_ALLOWED_FOR_STATUS: '当前跟进状态不支持绑定投递简历版本。',
+  RESUME_VERSION_INVALID_FOR_JOB: '所选定制简历版本不属于当前岗位或尚未生成成功，请刷新后重试。',
+  INVALID_WORKSPACE_MODE: '工作台模式开关参数无效，仅支持开启或关闭。',
+  WORKSPACE_MODE_STORE_UNAVAILABLE: '工作台模式配置存储未初始化。',
+  UNSAFE_EXPORT_PATH: '导出文件路径不在安全目录内，已阻止打开文件夹。',
+  RESUME_ARTIFACT_MISSING: '未找到该版本的 PDF 导出文件，请先重新生成或导出简历。',
+}
+
+export function manualIngestErrorLabel(codeOrMessage?: string | null): string {
+  const clean = (codeOrMessage ?? '').trim()
+  if (!clean) return ''
+  return Object.prototype.hasOwnProperty.call(MANUAL_INGEST_ERROR_LABELS, clean)
+    ? MANUAL_INGEST_ERROR_LABELS[clean]
+    : clean
+}
+
+export function resolveManualIngestError(error: unknown, fallback: string): string {
+  if (error && typeof error === 'object') {
+    const maybeCode = (error as { code?: unknown }).code
+    if (
+      typeof maybeCode === 'string' &&
+      Object.prototype.hasOwnProperty.call(MANUAL_INGEST_ERROR_LABELS, maybeCode)
+    ) {
+      return MANUAL_INGEST_ERROR_LABELS[maybeCode]
+    }
+  }
+  if (error instanceof Error) {
+    const mapped = manualIngestErrorLabel(error.message)
+    if (mapped) return mapped
+  }
+  return fallback
 }

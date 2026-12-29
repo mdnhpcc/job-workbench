@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -443,6 +444,7 @@ def test_boss_connector_dynamic_resolver_and_settings_routes(tmp_path: Path, mon
         assert no_cdp.json()["error"]["code"] == "CDP_URL_REQUIRED"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Chrome detection and PowerShell command")
 def test_detect_chrome_executable_and_launch_command_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from backend.settings import connectivity
 
@@ -477,3 +479,149 @@ def test_detect_chrome_executable_and_launch_command_fallback(tmp_path: Path, mo
     assert cmd_fallback.startswith("Start-Process chrome -ArgumentList ")
     assert "--remote-debugging-port=9223" in cmd_fallback
     assert str(proj / "work" / "chrome-cdp-profile") in cmd_fallback
+
+
+def test_platform_activity_isolation_limits_cooldown_and_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.settings.connectivity import read_platform_activity_today
+    from backend.collection.repository import quota_date
+
+    monkeypatch.setenv("JOB_WORKBENCH_RUNTIME_ROOT", str(tmp_path / "mp-activity-rt"))
+    monkeypatch.setenv("JOB_WORKBENCH_ADAPTER_MODE", "fixture")
+    monkeypatch.delenv("JOB_WORKBENCH_BOSS_CDP_URL", raising=False)
+
+    with TestClient(app) as client:
+        headers = _headers(client)
+        db_path = app.state.runtime_config.database_path
+        today = quota_date()
+
+        # Create a Liepin task with conservative limits (15 / 40) AFTER DB init; BOSS has no tasks yet.
+        create_lp = client.post(
+            "/api/collection/tasks",
+            headers=headers,
+            json={
+                "platform": "liepin",
+                "fixture_id": "local-basic",
+                "search": {
+                    "filter_version": 2,
+                    "keywords": ["Python"],
+                    "cities": ["深圳"],
+                    "salary_band": None,
+                    "accepted_types": [],
+                    "experience": [],
+                    "education": [],
+                    "company_size": [],
+                    "liepin_filters": {"salaryCode": "", "workYearCode": "", "eduLevel": "", "sortType": ""},
+                    "connector_mode": "fixture",
+                    "cdp_url": None,
+                },
+                "settings": {
+                    "max_batches_per_combo": 2,
+                    "delay_multiplier": 1.0,
+                    "daily_list_limit": 15,
+                    "daily_detail_limit": 40,
+                },
+            },
+        )
+        assert create_lp.status_code == 200
+        lp_task_id = create_lp.json()["id"]
+
+        # Seed Liepin list/detail/job usage plus 1 BOSS sent task on today's date
+        with closing(connect(db_path)) as cx:
+            cx.execute("PRAGMA foreign_keys = OFF")
+            cx.execute("BEGIN IMMEDIATE")
+            cx.execute(
+                "INSERT INTO collection_batches(task_id, batch_key, quota_date, status, started_at) VALUES(?, 'lp-b-1', ?, 'completed', ?)",
+                (lp_task_id, today, f"{today}T10:00:00+08:00"),
+            )
+            cx.execute(
+                "INSERT INTO jobs(platform, stable_job_id, normalized_url, title, company, created_at, updated_at) VALUES('liepin', '19699999', 'https://www.liepin.com/job/19699999.shtml', 'LP Dev', 'LP Co', ?, ?)",
+                (f"{today}T10:05:00+08:00", f"{today}T10:05:00+08:00"),
+            )
+            cx.execute(
+                "INSERT INTO staged_jobs(platform, stable_job_id, normalized_url, current_card_json, current_card_sha256, created_at, updated_at) VALUES('liepin', '19699999', 'https://www.liepin.com/job/19699999.shtml', '{}', ?, ?, ?)",
+                ("a" * 64, f"{today}T10:01:00+08:00", f"{today}T10:01:00+08:00"),
+            )
+            staged_id = int(cx.execute("SELECT id FROM staged_jobs WHERE platform='liepin' AND stable_job_id='19699999'").fetchone()[0])
+            batch_id = int(cx.execute("SELECT id FROM collection_batches WHERE task_id=?", (lp_task_id,)).fetchone()[0])
+            cx.execute(
+                "INSERT INTO collection_batch_encounters(batch_id, staged_job_id, encounter_sequence, queue_status, card_snapshot_json, card_snapshot_sha256, created_at) VALUES(?, ?, 1, 'consumed', '{}', ?, ?)",
+                (batch_id, staged_id, "b" * 64, f"{today}T10:02:00+08:00"),
+            )
+            encounter_id = int(cx.execute("SELECT id FROM collection_batch_encounters WHERE batch_id=?", (batch_id,)).fetchone()[0])
+            cx.execute(
+                "INSERT INTO collection_detail_attempts(task_id, encounter_id, quota_date, status, created_at) VALUES(?, ?, ?, 'promoted', ?)",
+                (lp_task_id, encounter_id, today, f"{today}T10:03:00+08:00"),
+            )
+            cx.execute(
+                """INSERT INTO send_tasks(id, batch_id, job_id, resume_version_id, greeting_version_id, snapshot_json, snapshot_sha256, status, approved_at, updated_at, finished_at)
+                VALUES('st-boss-only', 'sb-1', 1, NULL, 'g-1', '{}', ?, 'sent', ?, ?, ?)""",
+                ("c" * 64, f"{today}T10:10:00+08:00", f"{today}T10:11:00+08:00", f"{today}T10:12:00+08:00"),
+            )
+            cx.execute("COMMIT")
+
+        # Trigger cooldown on Liepin only
+        app.state.risk_cooldown_store.trigger("collection", "liepin_login_wall_consecutive", platform="liepin", minutes=10)
+
+        # Default BOSS endpoint must keep 60/150 limits (NOT overwritten by Liepin's 15/40) and BOSS-only counts
+        boss_resp = client.get("/api/settings/boss-activity/today")
+        assert boss_resp.status_code == 200
+        boss_data = boss_resp.json()
+        assert boss_data["platform"] == "boss"
+        assert boss_data["display_name"] == "BOSS直聘"
+        assert boss_data["supports_sending"] is True
+        assert boss_data["list_used"] == 0
+        assert boss_data["list_limit"] == 60
+        assert boss_data["detail_used"] == 0
+        assert boss_data["detail_limit"] == 150
+        assert boss_data["jobs_added_today"] == 0
+        assert boss_data["sent_today"] == 1
+        assert boss_data["sent_limit"] == 150
+        assert boss_data["risk_cooldown"]["active"] is False
+        assert boss_data["platforms"] == [
+            {"platform": "boss", "display_name": "BOSS直聘", "supports_sending": True, "cooldown_active": False},
+            {"platform": "liepin", "display_name": "猎聘", "supports_sending": False, "cooldown_active": True},
+            {"platform": "51job", "display_name": "前程无忧", "supports_sending": False, "cooldown_active": False},
+            {"platform": "zhilian", "display_name": "智联招聘", "supports_sending": False, "cooldown_active": False},
+        ]
+
+        # Liepin endpoint returns Liepin counts, 15/40 limits, supports_sending=False, sent_today=0, Liepin cooldown
+        lp_resp = client.get("/api/settings/boss-activity/today?platform=liepin")
+        assert lp_resp.status_code == 200
+        lp_data = lp_resp.json()
+        assert lp_data["platform"] == "liepin"
+        assert lp_data["display_name"] == "猎聘"
+        assert lp_data["supports_sending"] is False
+        assert lp_data["list_used"] == 1
+        assert lp_data["list_limit"] == 15
+        assert lp_data["detail_used"] == 1
+        assert lp_data["detail_limit"] == 40
+        assert lp_data["jobs_added_today"] == 1
+        assert lp_data["sent_today"] == 0
+        assert lp_data["sent_limit"] == 0
+        assert lp_data["sent_level"] == "normal"
+        assert lp_data["risk_cooldown"]["active"] is True
+        assert lp_data["risk_cooldown"]["reason_code"] == "liepin_login_wall_consecutive"
+        assert lp_data["platforms"] == boss_data["platforms"]
+
+        # Direct helper check matches HTTP output metadata
+        direct_lp = read_platform_activity_today(db_path, platform="liepin", daily_send_limit=99)
+        assert direct_lp["platform"] == "liepin"
+        assert direct_lp["supports_sending"] is False
+        assert direct_lp["sent_today"] == 0
+        assert direct_lp["sent_limit"] == 0
+
+        # Zhilian endpoint returns Zhilian defaults (20/100), supports_sending=False, and independent cooldown
+        zl_resp = client.get("/api/settings/boss-activity/today?platform=zhilian")
+        assert zl_resp.status_code == 200
+        zl_data = zl_resp.json()
+        assert zl_data["platform"] == "zhilian"
+        assert zl_data["display_name"] == "智联招聘"
+        assert zl_data["supports_sending"] is False
+        assert zl_data["list_limit"] == 20
+        assert zl_data["detail_limit"] == 100
+        assert zl_data["risk_cooldown"]["active"] is False
+
+        # Invalid platform returns 422 UNSUPPORTED_PLATFORM
+        bad_resp = client.get("/api/settings/boss-activity/today?platform=invalid")
+        assert bad_resp.status_code == 422
+        assert bad_resp.json()["error"]["code"] == "UNSUPPORTED_PLATFORM"

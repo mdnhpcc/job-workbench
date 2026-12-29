@@ -86,7 +86,8 @@ def test_native_cdp_runtime_relaxes_only_page_navigate_timeout_cap():
         / "connectors"
         / "native_cdp_runtime.mjs"
     ).read_text(encoding="utf-8")
-    assert "const maxTimeout = method === 'Page.navigate' ? 30000 : 6000;" in runtime_src
+    assert "export const EVALUATE_MAX_TIMEOUT_MS = 30000;" in runtime_src
+    assert "const maxTimeout = (method === 'Page.navigate' || method === 'Runtime.evaluate') ? EVALUATE_MAX_TIMEOUT_MS : 6000;" in runtime_src
     assert "Math.max(1, Math.min(maxTimeout, timeout))" in runtime_src
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import socket
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -27,6 +28,7 @@ def _windows_powershell_51() -> str:
     return found
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell 5.1 only")
 def test_set_private_acl_runs_cleanly_under_windows_powershell_51() -> None:
     config = load_runtime_config()
     target = config.runtime_root / f"ps51-acl-{uuid.uuid4().hex[:8]}" / "secrets"
@@ -57,6 +59,7 @@ def test_set_private_acl_runs_cleanly_under_windows_powershell_51() -> None:
     assert "entries=2" in result.stdout
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell 5.1 fallback only")
 def test_key_store_falls_back_to_powershell_51_when_pwsh_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     config = load_runtime_config()
     ps51 = _windows_powershell_51()
@@ -88,6 +91,7 @@ def test_key_store_falls_back_to_powershell_51_when_pwsh_is_missing(monkeypatch:
     assert store.delete()["configured"] is False
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell ACL failure path only")
 def test_key_store_fails_when_no_powershell_executable_exists(monkeypatch: pytest.MonkeyPatch) -> None:
     config = load_runtime_config()
     monkeypatch.setattr("backend.settings.key_store.shutil.which", lambda _: None)
@@ -244,6 +248,7 @@ def test_gitattributes_and_github_actions_ci_are_configured() -> None:
         assert required in ci_text
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Chrome executable lookup path")
 def test_open_url_in_preferred_browser_prefers_chrome_without_debug_flags(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -281,6 +286,7 @@ def test_open_url_in_preferred_browser_prefers_chrome_without_debug_flags(
     assert webbrowser_calls == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Chrome fallback path")
 def test_open_url_in_preferred_browser_falls_back_to_webbrowser_when_missing_or_popen_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from backend.model_provider import DeepSeekJSONProvider, ModelProviderError, invoke_provider
+from backend.platforms import is_offline_fixture_job, is_placeholder_company, is_placeholder_title
 from backend.reviews.input_builder import canonical_json
 from backend.reviews.prompts import PROMPT_READABLE_VERSION
 
@@ -20,6 +22,7 @@ class ReviewRequest:
     flags: dict[str, Any] | None = None
     ref_id: str = ""
     attempt: int = 1
+    ingest_mode: str = ""
 
 
 class ReviewInvocationError(RuntimeError):
@@ -80,16 +83,30 @@ class DeepSeekReviewer:
 class FixtureReviewer:
     """Deterministic offline reviewer for task-owned synthetic fixture jobs only."""
 
+    @staticmethod
+    def _extract_label(jd: str, labels: tuple[str, ...]) -> str | None:
+        pattern = r"(?:^|\n)\s*(?:" + "|".join(labels) + r")\s*[：:]\s*([^\n]+)"
+        match = re.search(pattern, jd)
+        if not match:
+            return None
+        cleaned = match.group(1).strip()
+        return cleaned[:80] if cleaned else None
+
     def review(self, request: ReviewRequest) -> str:
         from backend.reviews.prompts import OUTPUT_SCHEMA_VERSION
 
         data = request.review_input
         job_ref = str(data["job_ref"])
         company = str(data["job"].get("company", ""))
-        if not job_ref.startswith("fixture-") or "虚构" not in company:
-            raise ReviewInvocationError("FAKE_REVIEW_FIXTURE_REQUIRED", stop_batch=True)
         title = str(data["job"]["title"])
         jd = str(data["job"]["jd_text"])
+        if not is_offline_fixture_job(
+            job_ref=job_ref,
+            company=company,
+            jd_text=jd,
+            ingest_mode=request.ingest_mode,
+        ):
+            raise ReviewInvocationError("FAKE_REVIEW_FIXTURE_REQUIRED", stop_batch=True)
         if "空壳JD测试" in jd or "极简空壳" in jd:
             return canonical_json(
                 {
@@ -112,10 +129,39 @@ class FixtureReviewer:
             scores = [32, 18, 12, 11]
             role_summary = "负责平台工程接口搭建与自动化验证"
             reason = "虚构资料中的后端服务与测试实践覆盖部分岗位职责，但大型平台架构及基础设施工程深度仍存在一定缺口。"
+            jd_hard_gaps = ["大型平台架构经验"]
         else:
             scores = [38, 21, 13, 12]
             role_summary = "负责 Python 后端接口开发与调试验收"
             reason = "虚构资料中的 Python API 与 SQLite 独立调试验收经历直接匹配核心职责；需注意核实高并发场景实战深度。"
+            jd_hard_gaps = ["高并发线上治理经验"]
+        if "Kubernetes" in jd or "K8s" in jd:
+            jd_hard_gaps = [*jd_hard_gaps, "Kubernetes 容器编排"][:3]
+
+        job_meta = data.get("job_meta") if isinstance(data.get("job_meta"), dict) else {}
+        meta_city = str(job_meta.get("city") or "").strip()
+        meta_salary = str(job_meta.get("salary") or "").strip()
+        extracted_company = (
+            self._extract_label(jd, ("公司", "公司名称", "企业"))
+            if is_placeholder_company(company)
+            else None
+        )
+        extracted_title = (
+            self._extract_label(jd, ("岗位", "职位", "岗位名称", "职位名称"))
+            if is_placeholder_title(title)
+            else None
+        )
+        extracted_city = (
+            self._extract_label(jd, ("城市", "工作城市", "地点", "工作地点"))
+            if (not meta_city or meta_city.lower() == "unknown")
+            else None
+        )
+        extracted_salary = (
+            self._extract_label(jd, ("薪资", "薪资范围", "月薪", "薪酬"))
+            if (not meta_salary or meta_salary.lower() == "unknown")
+            else None
+        )
+
         checks = [{"id": item["id"], "status": "unknown", "basis": "JD未说明"} for item in data["preferences"].get("bottom_lines", [])]
         bonus_checks = []
         for item in data["preferences"].get("bonus_preferences", []):
@@ -141,6 +187,11 @@ class FixtureReviewer:
                 )
             ),
             "primary_reason": reason,
+            "jd_hard_gaps": jd_hard_gaps,
+            "extracted_company": extracted_company,
+            "extracted_title": extracted_title,
+            "extracted_salary": extracted_salary,
+            "extracted_city": extracted_city,
             "bottom_line_checks": checks,
             "bonus_checks": bonus_checks,
             "benefits": {

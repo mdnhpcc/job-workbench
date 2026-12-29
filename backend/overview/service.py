@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import json
 from pathlib import Path
 from typing import Any
 
@@ -18,22 +19,77 @@ from backend.settings.connectivity import (
     read_boss_activity_today,
 )
 from backend.settings.key_store import KeyStore, KeyStoreFailure
-from backend.settings.workspace_prefs import CompanyBlacklistStore, matching_blacklisted_company
+from backend.settings.workspace_prefs import (
+    CompanyBlacklistStore,
+    WorkspaceModeStore,
+    matching_blacklisted_company,
+)
+from backend.usage_ledger import ModelUsageRepository
 
 BOARD_STATUS_KEYS = (
     "pending_contact",
     "awaiting_reply",
     "communicating",
     "interviewable",
+    "offer",
     "rejected",
     "hidden",
     "early_exit",
 )
 
+MODEL_USAGE_PRICING_REFERENCE = {
+    "currency": "CNY",
+    "input_cache_hit_per_million": 0.2,
+    "input_cache_miss_per_million": 2.0,
+    "output_per_million": 3.0,
+    "note": "按常见 DeepSeek 参考单价估算（缓存命中 ¥0.2/百万、未命中输入 ¥2/百万、输出 ¥3/百万），未计入空闲时段折扣及不同模型/服务商差价，实际费用请以所用模型服务商账单为准。",
+}
+
+
+def _format_usage_bucket(raw: dict[str, Any]) -> dict[str, Any]:
+    prompt = max(0, int(raw.get("prompt_tokens") or 0))
+    hit = max(0, int(raw.get("prompt_cache_hit_tokens") or 0))
+    miss = max(0, int(raw.get("prompt_cache_miss_tokens") or 0))
+    completion = max(0, int(raw.get("completion_tokens") or 0))
+    effective_miss = max(miss, max(0, prompt - hit))
+    cache_hit_rate = round(min(hit, prompt) / prompt, 4) if prompt > 0 else 0.0
+    estimated_cost_cny = round(
+        (hit * 0.2 + effective_miss * 2.0 + completion * 3.0) / 1_000_000,
+        4,
+    )
+    estimated_saved_cny = round((hit * (2.0 - 0.2)) / 1_000_000, 4)
+    return {
+        "call_count": max(0, int(raw.get("call_count") or 0)),
+        "success_count": max(0, int(raw.get("success_count") or 0)),
+        "failed_count": max(0, int(raw.get("failed_count") or 0)),
+        "prompt_tokens": prompt,
+        "prompt_cache_hit_tokens": hit,
+        "prompt_cache_miss_tokens": miss,
+        "completion_tokens": completion,
+        "total_tokens": max(0, int(raw.get("total_tokens") or 0)),
+        "reasoning_tokens": max(0, int(raw.get("reasoning_tokens") or 0)),
+        "by_stage": dict(raw.get("by_stage") or {}),
+        "by_model": dict(raw.get("by_model") or {}),
+        "cache_hit_rate": cache_hit_rate,
+        "estimated_cost_cny": estimated_cost_cny,
+        "estimated_saved_cny": estimated_saved_cny,
+    }
+
 
 def _read_effective_cdp_url(chrome_cdp_store: ChromeCdpStore | Any) -> str:
     attr = getattr(chrome_cdp_store, "effective_url", "")
     return str(attr() if callable(attr) else attr)
+
+
+def _is_cdp_explicitly_configured(chrome_cdp_store: ChromeCdpStore | Any) -> bool:
+    reader = getattr(chrome_cdp_store, "read", None)
+    if not callable(reader):
+        return False
+    try:
+        data = reader()
+        return isinstance(data, dict) and data.get("source") in {"saved", "env"}
+    except Exception:
+        return False
 
 
 def _read_api_key_configured(key_store: KeyStore | Any) -> bool:
@@ -52,6 +108,9 @@ def build_overview_summary(
     chat_monitor_service: ChatMonitorService | Any,
     adapter_mode: str,
     company_blacklist_store: CompanyBlacklistStore | None = None,
+    workspace_mode_store: WorkspaceModeStore | None = None,
+    usage_repository: ModelUsageRepository | None = None,
+    sandbox_active: bool = False,
 ) -> dict[str, Any]:
     """Build the read-only overview summary payload without mutating SQLite or calling external APIs."""
     review_repo = ReviewRepository(db_path)
@@ -60,7 +119,24 @@ def build_overview_summary(
     blacklisted = company_blacklist_store.keywords() if company_blacklist_store is not None else []
 
     with closing(connect(db_path)) as cx:
-        facts_saved = cx.execute("SELECT 1 FROM candidate_fact_versions LIMIT 1").fetchone() is not None
+        latest_fact_row = cx.execute(
+            "SELECT id FROM candidate_fact_versions ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        facts_saved = latest_fact_row is not None
+        selection_saved = False
+        if latest_fact_row is not None:
+            latest_selection_row = cx.execute(
+                "SELECT payload_json FROM resume_selection_versions WHERE fact_version_id = ? ORDER BY seq DESC LIMIT 1",
+                (latest_fact_row["id"],),
+            ).fetchone()
+            if latest_selection_row is not None:
+                try:
+                    sel_payload = json.loads(latest_selection_row["payload_json"])
+                    selection_saved = bool(
+                        isinstance(sel_payload, dict) and sel_payload.get("display_counts_confirmed")
+                    )
+                except (ValueError, TypeError):
+                    selection_saved = False
         preferences_saved = cx.execute("SELECT 1 FROM job_preference_versions LIMIT 1").fetchone() is not None
         if blacklisted:
             active_companies = cx.execute("SELECT company FROM jobs WHERE availability='active'").fetchall()
@@ -121,9 +197,14 @@ def build_overview_summary(
         status_counts["awaiting_reply"]
         + status_counts["communicating"]
         + status_counts["interviewable"]
+        + status_counts["offer"]
         + status_counts["rejected"]
     )
-    replied_jobs = status_counts["communicating"] + status_counts["interviewable"]
+    replied_jobs = (
+        status_counts["communicating"]
+        + status_counts["interviewable"]
+        + status_counts["offer"]
+    )
     pass_rate = round(passed_jobs / screened_jobs, 4) if screened_jobs > 0 else 0.0
     reply_rate = round(replied_jobs / contacted_jobs, 4) if contacted_jobs > 0 else 0.0
 
@@ -190,14 +271,32 @@ def build_overview_summary(
         "safety_alert": str(replies_state.get("safety_alert") or ""),
     }
 
+    cdp_configured = _is_cdp_explicitly_configured(chrome_cdp_store)
+    workspace_mode = (
+        workspace_mode_store.read(db_path=db_path, chrome_cdp_configured=cdp_configured)
+        if workspace_mode_store is not None
+        else WorkspaceModeStore.detect_default(db_path=db_path, chrome_cdp_configured=cdp_configured)
+    )
+
+    usage_repo = usage_repository if usage_repository is not None else ModelUsageRepository(db_path)
+    model_usage = {
+        "all_time": _format_usage_bucket(usage_repo.summary()),
+        "last_7_days": _format_usage_bucket(usage_repo.summary(days=7)),
+        "pricing_reference": dict(MODEL_USAGE_PRICING_REFERENCE),
+    }
+
     return {
         "readiness": {
             "facts_saved": facts_saved,
             "preferences_saved": preferences_saved,
-            "profile_ready": facts_saved and preferences_saved,
+            "selection_saved": selection_saved,
+            "profile_ready": facts_saved and preferences_saved and selection_saved,
             "api_key_configured": _read_api_key_configured(key_store),
             "chrome_cdp_url": _read_effective_cdp_url(chrome_cdp_store),
             "adapter_mode": str(adapter_mode),
+            "boss_connector_enabled": bool(workspace_mode["boss_connector_enabled"]),
+            "workspace_mode_source": str(workspace_mode["source"]),
+            "sandbox_active": bool(sandbox_active),
         },
         "funnel": {
             "active_jobs": active_jobs,
@@ -215,4 +314,5 @@ def build_overview_summary(
         "sending_window": sending_window,
         "recent_hr_replies": recent_hr_replies,
         "monitor_summary": monitor_summary,
+        "model_usage": model_usage,
     }

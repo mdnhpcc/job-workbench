@@ -12,7 +12,17 @@ from pathlib import Path
 from backend.collection.cities import SNAPSHOT_CITY_CODE
 from backend.collection.filters import prefilter
 from backend.collection.identity import normalize_job_url
+from backend.collection.job51_cities import SNAPSHOT_JOB51_CITY_CODE
+from backend.collection.liepin_cities import SNAPSHOT_LIEPIN_CITY_CODE
+from backend.collection.zhilian_cities import SNAPSHOT_ZHILIAN_CITY_CODE
 from backend.db import connect, transaction
+
+_SNAPSHOT_CITY_CODE_KEYS = (
+    SNAPSHOT_CITY_CODE,
+    SNAPSHOT_LIEPIN_CITY_CODE,
+    SNAPSHOT_JOB51_CITY_CODE,
+    SNAPSHOT_ZHILIAN_CITY_CODE,
+)
 
 SHANGHAI = timezone(timedelta(hours=8), "Asia/Shanghai")
 
@@ -56,8 +66,17 @@ class CollectionRepository:
                 (now_text(),),
             ).rowcount
 
-    def create_task(self, fixture_id: str, search: dict, settings: dict, *, local_salary_filter: dict | None = None) -> str:
+    def create_task(
+        self,
+        fixture_id: str,
+        search: dict,
+        settings: dict,
+        *,
+        platform: str = "boss",
+        local_salary_filter: dict | None = None,
+    ) -> str:
         task_id = f"collection-{uuid.uuid4().hex}"
+        norm_platform = str(platform or "boss").strip().lower() or "boss"
         settings_payload = {**settings, "fixture_id": fixture_id}
         if local_salary_filter and (
             local_salary_filter.get("min_k") is not None or local_salary_filter.get("max_k") is not None
@@ -74,10 +93,10 @@ class CollectionRepository:
                     """INSERT INTO collection_tasks(id,platform,search_snapshot_json,search_snapshot_sha256,
                     settings_snapshot_json,settings_snapshot_sha256,status,created_at,updated_at)
                     VALUES(?,?,?,?,?,?,'pending',?,?)""",
-                    (task_id, "boss", search_json, sha256_text(search_json), settings_json, sha256_text(settings_json), now, now),
+                    (task_id, norm_platform, search_json, sha256_text(search_json), settings_json, sha256_text(settings_json), now, now),
                 )
         except sqlite3.IntegrityError as exc:
-            raise ActiveTaskExists("ACTIVE_BOSS_TASK_EXISTS") from exc
+            raise ActiveTaskExists(f"ACTIVE_{norm_platform.upper()}_TASK_EXISTS") from exc
         return task_id
 
     def task(self, task_id: str, *, include_city_code: bool = False) -> dict:
@@ -88,18 +107,25 @@ class CollectionRepository:
             result = dict(row)
             result["search"] = json.loads(result.pop("search_snapshot_json"))
             if not include_city_code:
-                result["search"].pop(SNAPSHOT_CITY_CODE, None)
+                for key in _SNAPSHOT_CITY_CODE_KEYS:
+                    result["search"].pop(key, None)
             result["cursor"] = json.loads(result.pop("cursor_json"))
             settings = json.loads(result.pop("settings_snapshot_json"))
             result["fixture_id"] = settings.pop("fixture_id")
             result["local_salary_filter"] = settings.pop("local_salary_filter", None) or {"min_k": None, "max_k": None}
             result["settings"] = settings
             result["counts"] = self._counts(connection, task_id)
-            result["progress"] = self._progress(connection, task_id, result["search"], settings)
+            result["progress"] = self._progress(
+                connection,
+                task_id,
+                result["search"],
+                settings,
+                platform=str(result["platform"]),
+            )
             return result
 
     @staticmethod
-    def _progress(connection, task_id: str, search: dict, settings: dict) -> dict:
+    def _progress(connection, task_id: str, search: dict, settings: dict, *, platform: str = "boss") -> dict:
         attempts = connection.execute(
             "SELECT batch_key,status FROM collection_batches WHERE task_id=? ORDER BY id", (task_id,)
         ).fetchall()
@@ -117,14 +143,67 @@ class CollectionRepository:
                     batches.append({"page": page, "status": "completed" if "completed" in statuses else (statuses[-1] if statuses else "pending"), "attempts": len(statuses)})
                 combinations.append({"city": city, "keyword": keyword, "batches": batches, "completed_batches": sum(batch["status"] == "completed" for batch in batches)})
         day = quota_date()
-        list_used = int(connection.execute("SELECT count(*) FROM collection_batches b JOIN collection_tasks t ON t.id=b.task_id WHERE t.platform='boss' AND b.quota_date=?", (day,)).fetchone()[0])
-        detail_used = int(connection.execute("SELECT count(*) FROM collection_detail_attempts a JOIN collection_tasks t ON t.id=a.task_id WHERE t.platform='boss' AND a.quota_date=?", (day,)).fetchone()[0])
+        list_used = int(connection.execute("SELECT count(*) FROM collection_batches b JOIN collection_tasks t ON t.id=b.task_id WHERE t.platform=? AND b.quota_date=?", (platform, day)).fetchone()[0])
+        detail_used = int(connection.execute("SELECT count(*) FROM collection_detail_attempts a JOIN collection_tasks t ON t.id=a.task_id WHERE t.platform=? AND a.quota_date=?", (platform, day)).fetchone()[0])
         return {"combinations": combinations, "completed_batches": sum(item["completed_batches"] for item in combinations), "total_batches": len(combinations) * maximum, "quota_date": day, "list_used": list_used, "detail_used": detail_used}
 
-    def current_task(self) -> dict | None:
+    def current_task(self, *, platform: str | None = None) -> dict | None:
         with connect(self.path) as connection:
-            row = connection.execute("SELECT id FROM collection_tasks ORDER BY created_at DESC LIMIT 1").fetchone()
+            if platform:
+                row = connection.execute(
+                    "SELECT id FROM collection_tasks WHERE platform=? ORDER BY created_at DESC LIMIT 1",
+                    (platform,),
+                ).fetchone()
+            else:
+                row = connection.execute("SELECT id FROM collection_tasks ORDER BY created_at DESC LIMIT 1").fetchone()
         return self.task(str(row["id"])) if row else None
+
+    def get_current_task(self, *, platform: str | None = None) -> dict | None:
+        return self.current_task(platform=platform)
+
+    def find_active_task(self, *, platform: str | None = None) -> dict | None:
+        with connect(self.path) as connection:
+            if platform:
+                row = connection.execute(
+                    "SELECT id FROM collection_tasks WHERE platform=? AND status IN ('pending','running') ORDER BY created_at DESC LIMIT 1",
+                    (platform,),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    "SELECT id FROM collection_tasks WHERE status IN ('pending','running') ORDER BY created_at DESC LIMIT 1"
+                ).fetchone()
+        return self.task(str(row["id"])) if row else None
+
+    def daily_usage(self, platform: str = "boss", *, clock=None) -> dict[str, int | str]:
+        day = quota_date(clock)
+        with connect(self.path) as connection:
+            list_used = int(
+                connection.execute(
+                    "SELECT count(*) FROM collection_batches b JOIN collection_tasks t ON t.id=b.task_id WHERE t.platform=? AND b.quota_date=?",
+                    (platform, day),
+                ).fetchone()[0]
+            )
+            detail_used = int(
+                connection.execute(
+                    "SELECT count(*) FROM collection_detail_attempts a JOIN collection_tasks t ON t.id=a.task_id WHERE t.platform=? AND a.quota_date=?",
+                    (platform, day),
+                ).fetchone()[0]
+            )
+        return {"quota_date": day, "list_used": list_used, "detail_used": detail_used}
+
+    def list_staged_jobs(self, *, platform: str | None = None, limit: int = 100) -> list[dict]:
+        with connect(self.path) as connection:
+            if platform:
+                rows = connection.execute(
+                    "SELECT * FROM staged_jobs WHERE platform=? ORDER BY id DESC LIMIT ?",
+                    (platform, limit),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM staged_jobs ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [dict(row) for row in rows]
 
     @staticmethod
     def _counts(connection, task_id: str) -> dict[str, int]:
@@ -232,9 +311,13 @@ class CollectionRepository:
     def reserve_batch(self, task_id: str, batch_key: str, limit: int, *, clock=None) -> int:
         day, now = quota_date(clock), now_text()
         with transaction(self.path) as connection:
+            task_row = connection.execute("SELECT platform FROM collection_tasks WHERE id=?", (task_id,)).fetchone()
+            if task_row is None:
+                raise KeyError("TASK_NOT_FOUND")
+            platform = str(task_row["platform"])
             used = int(connection.execute(
-                "SELECT count(*) FROM collection_batches b JOIN collection_tasks t ON t.id=b.task_id WHERE t.platform='boss' AND b.quota_date=?",
-                (day,),
+                "SELECT count(*) FROM collection_batches b JOIN collection_tasks t ON t.id=b.task_id WHERE t.platform=? AND b.quota_date=?",
+                (platform, day),
             ).fetchone()[0])
             if used >= limit:
                 raise QuotaExceeded("LIST_QUOTA_REACHED")
@@ -249,24 +332,37 @@ class CollectionRepository:
 
     def stage_card(self, batch_id: int, card: dict, search: dict) -> dict:
         from backend.collection.filters import normalize_city
-        card = {**card, "city": normalize_city(card.get("city") or "")}
-        normalized = normalize_job_url("boss", card["url"])
-        card = {**card, "url": normalized}
-        card_json, now = canonical_json(card), now_text()
+        inline_raw = str(card.get("inline_detail_raw_text") or "")
+        inline_acquired_at = str(card.get("inline_detail_acquired_at") or "")
+        cleaned_card = {
+            k: v
+            for k, v in card.items()
+            if k not in {"inline_detail_raw_text", "inline_detail_acquired_at"}
+        }
+        cleaned_card["city"] = normalize_city(cleaned_card.get("city") or "")
+        if inline_raw.strip():
+            cleaned_card["inline_detail_raw_text"] = inline_raw
+            cleaned_card["inline_detail_acquired_at"] = inline_acquired_at
+        card = cleaned_card
+        now = now_text()
         with transaction(self.path) as connection:
             batch = connection.execute("""
-                SELECT b.task_id, t.settings_snapshot_json FROM collection_batches b
+                SELECT b.task_id, t.platform, t.settings_snapshot_json FROM collection_batches b
                 JOIN collection_tasks t ON t.id=b.task_id WHERE b.id=?
             """, (batch_id,)).fetchone()
             if batch is None:
                 raise KeyError("BATCH_NOT_FOUND")
+            platform = str(batch["platform"] or "boss")
+            normalized = normalize_job_url(platform, card["url"])
+            card = {**card, "url": normalized}
+            card_json = canonical_json(card)
             connection.execute(
                 """INSERT INTO staged_jobs(platform,stable_job_id,normalized_url,current_card_json,current_card_sha256,created_at,updated_at)
-                VALUES('boss',?,?,?,?,?,?) ON CONFLICT(platform,stable_job_id) DO UPDATE SET normalized_url=excluded.normalized_url,
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(platform,stable_job_id) DO UPDATE SET normalized_url=excluded.normalized_url,
                 current_card_json=excluded.current_card_json,current_card_sha256=excluded.current_card_sha256,updated_at=excluded.updated_at""",
-                (card["stable_job_id"], normalized, card_json, sha256_text(card_json), now, now),
+                (platform, card["stable_job_id"], normalized, card_json, sha256_text(card_json), now, now),
             )
-            staged = connection.execute("SELECT * FROM staged_jobs WHERE platform='boss' AND stable_job_id=?", (card["stable_job_id"],)).fetchone()
+            staged = connection.execute("SELECT * FROM staged_jobs WHERE platform=? AND stable_job_id=?", (platform, card["stable_job_id"])).fetchone()
             existing = connection.execute("""SELECT e.* FROM collection_batch_encounters e
                 JOIN collection_batches b ON b.id=e.batch_id WHERE b.task_id=? AND e.staged_job_id=?
                 ORDER BY e.id LIMIT 1""", (batch["task_id"], staged["id"])).fetchone()
@@ -274,32 +370,43 @@ class CollectionRepository:
                 return {"encounter_id": int(existing["id"]), "inserted": False, "queue_status": str(existing["queue_status"])}
             sequence = int(staged["encounter_count"]) + 1
             settings = json.loads(batch["settings_snapshot_json"])
-            blacklisted = self.blacklist_provider() if self.blacklist_provider else None
-            accepted, reason = prefilter(
-                card,
-                search,
-                salary_filter=settings.get("local_salary_filter"),
-                skip_headhunter=bool(settings.get("skip_headhunter", False)),
-                skip_daily_or_hourly=bool(settings.get("skip_daily_or_hourly", False)),
-                blacklisted_companies=blacklisted,
-            )
-            due = False
-            if accepted:
-                if "refresh_existing_jobs" not in settings:
-                    # Resume older tasks with their original encounter schedule.
-                    due = (sequence - 1) % 5 == 0
-                else:
-                    formal_job = connection.execute(
-                        "SELECT availability FROM jobs WHERE platform='boss' AND stable_job_id=?",
-                        (card["stable_job_id"],),
-                    ).fetchone()
-                    if formal_job is not None and str(formal_job["availability"]) == "closed":
-                        due = False
+            prev_unavailable = connection.execute(
+                """SELECT 1 FROM collection_detail_attempts a
+                JOIN collection_batch_encounters e ON e.id=a.encounter_id
+                WHERE e.staged_job_id=? AND a.status='failed' AND a.error LIKE 'job_unavailable:%'
+                LIMIT 1""",
+                (staged["id"],),
+            ).fetchone()
+            if prev_unavailable is not None:
+                accepted, reason, due = False, "unavailable_previously", False
+            else:
+                blacklisted = self.blacklist_provider() if self.blacklist_provider else None
+                accepted, reason = prefilter(
+                    card,
+                    search,
+                    salary_filter=settings.get("local_salary_filter"),
+                    skip_headhunter=bool(settings.get("skip_headhunter", False)),
+                    skip_daily_or_hourly=bool(settings.get("skip_daily_or_hourly", False)),
+                    filter_irrelevant_titles=bool(settings.get("filter_irrelevant_titles", False)),
+                    blacklisted_companies=blacklisted,
+                )
+                due = False
+                if accepted:
+                    if "refresh_existing_jobs" not in settings:
+                        # Resume older tasks with their original encounter schedule.
+                        due = (sequence - 1) % 5 == 0
                     else:
-                        due = formal_job is None or (
-                            settings["refresh_existing_jobs"] and sequence > 1
-                            and (sequence - 1) % settings["refresh_encounter_interval"] == 0
-                        )
+                        formal_job = connection.execute(
+                            "SELECT availability FROM jobs WHERE platform=? AND stable_job_id=?",
+                            (platform, card["stable_job_id"]),
+                        ).fetchone()
+                        if formal_job is not None and str(formal_job["availability"]) == "closed":
+                            due = False
+                        else:
+                            due = formal_job is None or (
+                                settings["refresh_existing_jobs"] and sequence > 1
+                                and (sequence - 1) % settings["refresh_encounter_interval"] == 0
+                            )
             queue_status = "queued" if due else ("not_due" if accepted else "skipped")
             token = sha256_text(f"{batch['task_id']}:{batch_id}:{staged['id']}:{sequence}:{sha256_text(card_json)}") if due else ""
             encounter_id = int(connection.execute(
@@ -325,7 +432,9 @@ class CollectionRepository:
     def reserve_detail(self, task_id: str, encounter_id: int, queue_token: str, limit: int, *, clock=None) -> int:
         day, now = quota_date(clock), now_text()
         with transaction(self.path) as connection:
-            owner = connection.execute("""SELECT b.task_id,e.queue_token FROM collection_batch_encounters e JOIN collection_batches b ON b.id=e.batch_id
+            owner = connection.execute("""SELECT b.task_id,t.platform,e.queue_token FROM collection_batch_encounters e
+                JOIN collection_batches b ON b.id=e.batch_id
+                JOIN collection_tasks t ON t.id=b.task_id
                 WHERE e.id=? AND e.queue_status='queued'
                 AND NOT EXISTS(SELECT 1 FROM collection_detail_attempts a
                     WHERE a.encounter_id=e.id AND a.status IN ('failed','promoted'))""", (encounter_id,)).fetchone()
@@ -333,8 +442,9 @@ class CollectionRepository:
                 raise ValueError("QUEUE_TASK_MISMATCH")
             if not queue_token or str(owner["queue_token"]) != queue_token:
                 raise ValueError("QUEUE_TOKEN_MISMATCH")
+            platform = str(owner["platform"])
             used = int(connection.execute("""SELECT count(*) FROM collection_detail_attempts a JOIN collection_tasks t ON t.id=a.task_id
-                WHERE t.platform='boss' AND a.quota_date=?""", (day,)).fetchone()[0])
+                WHERE t.platform=? AND a.quota_date=?""", (platform, day)).fetchone()[0])
             if used >= limit:
                 raise QuotaExceeded("DETAIL_QUOTA_REACHED")
             return int(connection.execute(
@@ -346,6 +456,15 @@ class CollectionRepository:
         with transaction(self.path) as connection:
             connection.execute("""UPDATE collection_detail_attempts SET temporary_raw_text=?,temporary_raw_sha256=?,acquired_at=?
                 WHERE id=? AND status='reserved'""", (raw, sha256_text(raw), acquired_at, attempt_id))
+
+    def clear_attempt_raw(self, attempt_id: int) -> None:
+        with transaction(self.path) as connection:
+            connection.execute(
+                """UPDATE collection_detail_attempts
+                SET temporary_raw_text=NULL, temporary_raw_sha256=NULL
+                WHERE id=? AND status='reserved'""",
+                (attempt_id,),
+            )
 
     def fail_attempt(self, attempt_id: int, error: str) -> None:
         with transaction(self.path) as connection:
@@ -378,12 +497,12 @@ class CollectionRepository:
         with transaction(self.path) as connection:
             connection.execute("UPDATE collection_batch_encounters SET queue_status='consumed' WHERE id=?", (encounter_id,))
 
-    def mark_job_closed_if_exists(self, stable_job_id: str) -> bool:
+    def mark_job_closed_if_exists(self, stable_job_id: str, *, platform: str = "boss") -> bool:
         """Mark an existing formal job closed when re-collection sees it unavailable."""
         with transaction(self.path) as connection:
             changed = connection.execute(
-                "UPDATE jobs SET availability='closed',updated_at=? WHERE platform='boss' AND stable_job_id=? AND availability!='closed'",
-                (now_text(), stable_job_id),
+                "UPDATE jobs SET availability='closed',updated_at=? WHERE platform=? AND stable_job_id=? AND availability!='closed'",
+                (now_text(), platform, stable_job_id),
             ).rowcount
         return changed > 0
 
@@ -478,11 +597,12 @@ class CollectionRepository:
 
 
 def _redact_description(raw: str, company: str) -> str:
+    from backend.preparation.extractor import clean_html_to_text
     from backend.preparation.redaction import redact_text
 
-    # Match the extractor's cleanup order, retaining line breaks even across tags.
-    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", raw)
-    text = re.sub(r"<[^>]+>", lambda tag: " " + re.sub(r"[^\r\n]+", "", tag[0]), text)
+    # Share the extractor's HTML-to-plain-text cleanup so <br>/block tags keep newlines,
+    # entities decode cleanly, and source watermarks are removed while preserving line breaks.
+    text = clean_html_to_text(raw, preserve_tag_newlines=True)
     # The validated payload supplies the existing completeness check for short lines.
     return re.sub(
         r"[^\r\n]+",

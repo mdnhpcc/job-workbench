@@ -43,9 +43,54 @@
       "pyproject.toml",
       "uv.lock",
       ".gitignore",
-      ".gitattributes",
-      "启动工作台.bat"
+      ".gitattributes"
     ],
+    "platform_profiles": {
+      "windows": {
+        "default_zip_name": "job-workbench-win64-release.zip",
+        "lightweight_portable_zip_name": "job-workbench-win64-portable.zip",
+        "lightweight_portable_python_rel_dir": "runtime/py",
+        "root_files": [
+          "启动工作台.bat"
+        ],
+        "exclude_rel_paths": [
+          "启动工作台.command",
+          "scripts/launch_workbench.sh"
+        ],
+        "exclude_file_globs": [
+          "*.command",
+          "*.sh"
+        ],
+        "unix_executable_globs": []
+      },
+      "macos": {
+        "default_zip_name": "job-workbench-macos-release.zip",
+        "root_files": [
+          "启动工作台.command"
+        ],
+        "exclude_rel_paths": [
+          "启动工作台.bat",
+          "scripts/launch_workbench.ps1",
+          "scripts/bootstrap_environment.ps1",
+          "scripts/build_release_zip.ps1",
+          "scripts/run_project_node.ps1",
+          "scripts/run_project_python.ps1",
+          "scripts/set_private_acl.ps1",
+          "scripts/start_project.ps1",
+          "scripts/stop_project.ps1",
+          "scripts/verify_environment.ps1"
+        ],
+        "exclude_file_globs": [
+          "*.bat",
+          "*.cmd",
+          "*.ps1"
+        ],
+        "unix_executable_globs": [
+          "*.sh",
+          "*.command"
+        ]
+      }
+    },
     "include_trees": [
       "backend",
       "templates",
@@ -144,7 +189,8 @@
       "sk-topsecretapikey",
       "sk-stage5a-",
       "sk-conn-secret-",
-      "sk-override-secret-"
+      "sk-override-secret-",
+      "sk-real-secret-reset-guard"
     ]
   }
 }

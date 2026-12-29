@@ -159,7 +159,8 @@ def test_greeting_v2_invocation_pinpoint_correction_and_blocking(tmp_path):
         assert done["greeting_versions"][0]["review_status"] == "ready"
         assert len(adapter.invocations) == 2
         assert adapter.invocations[0].stage == "greeting"
-        assert adapter.invocations[0].reasoning_effort == "high"
+        assert adapter.invocations[0].reasoning_effort == "low"
+        assert adapter.invocations[0].thinking_enabled is True
         assert adapter.invocations[1].reasoning_effort == "low"
         assert "bad-site.example" not in (adapter.invocations[1].correction_prompt or "")
         assert "未经用户提供的网址外链" in (adapter.invocations[1].correction_prompt or "")

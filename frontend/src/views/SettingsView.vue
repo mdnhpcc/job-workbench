@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElAlert, ElCard, ElMessage, ElTabPane, ElTabs } from 'element-plus'
+import WorkspaceModeCard from '../components/settings/WorkspaceModeCard.vue'
+import SandboxEntryCard from '../components/settings/SandboxEntryCard.vue'
 import ModelProviderCard from '../components/settings/ModelProviderCard.vue'
 import ChromeCdpCard from '../components/settings/ChromeCdpCard.vue'
 import CompanyBlacklistCard from '../components/settings/CompanyBlacklistCard.vue'
+import ResumeDefaultsCard from '../components/settings/ResumeDefaultsCard.vue'
 import SendingPolicyCard from '../components/settings/SendingPolicyCard.vue'
 import ChatMonitorPolicyCard from '../components/settings/ChatMonitorPolicyCard.vue'
 import PolicySettings from '../components/reviews/PolicySettings.vue'
 import { policyState, reviewConfig } from '../api/reviews'
 import { materialConfig } from '../api/materials'
 import { sendingConfig } from '../api/sending'
+import { WORKSPACE_MODE_EVENT, getWorkspaceMode } from '../api/settings'
 import type { PolicyState } from '../types/reviews'
 import { runtimeModeLabel } from '../utils/labels'
 import { readSessionState, writeSessionState } from '../utils/viewState'
@@ -64,8 +68,29 @@ function handleTabChange(name: string | number) {
 const policy = ref<PolicyState | null>(null)
 const adapterMode = ref<'production' | 'fixture' | 'disabled' | null>(null)
 const modeMessage = ref(`运行模式：${runtimeModeLabel('disabled')}。模型和发送适配器已禁用。`)
+const bossConnectorEnabled = ref(true)
+const workspaceModeReady = ref(false)
+
+function handleWorkspaceModeChanged(enabled: boolean) {
+  bossConnectorEnabled.value = enabled
+}
+
+function handleWorkspaceModeEvent(event: Event) {
+  const detail = (event as CustomEvent<{ boss_connector_enabled?: boolean }>).detail
+  if (typeof detail?.boss_connector_enabled === 'boolean') {
+    bossConnectorEnabled.value = detail.boss_connector_enabled
+  }
+}
 
 onMounted(async () => {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(WORKSPACE_MODE_EVENT, handleWorkspaceModeEvent)
+  }
+  const modeState = await getWorkspaceMode().catch(() => null)
+  if (modeState && typeof modeState.boss_connector_enabled === 'boolean') {
+    bossConnectorEnabled.value = modeState.boss_connector_enabled
+  }
+  workspaceModeReady.value = true
   try {
     const [policyValue, reviews, materials, sending] = await Promise.all([
       policyState(),
@@ -89,6 +114,12 @@ onMounted(async () => {
     /* owning page reports actionable errors */
   }
 })
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener(WORKSPACE_MODE_EVENT, handleWorkspaceModeEvent)
+  }
+})
 </script>
 
 <template>
@@ -102,21 +133,36 @@ onMounted(async () => {
     <el-tabs v-model="activeTab" class="settings-tabs" @tab-change="handleTabChange">
       <el-tab-pane label="连接与模型" name="connect">
         <div class="tab-stack">
+          <SandboxEntryCard />
+          <WorkspaceModeCard @changed="handleWorkspaceModeChanged" />
           <ModelProviderCard />
-          <ChromeCdpCard />
+          <ChromeCdpCard v-if="workspaceModeReady && bossConnectorEnabled" />
+          <el-alert
+            v-else-if="workspaceModeReady"
+            type="info"
+            :closable="false"
+            title="纯净通用模式下无需配置 Chrome 调试口；如需使用四平台自动采集或 BOSS 浏览器发送，请在上方开启「四平台浏览器连接器」。"
+          />
         </div>
       </el-tab-pane>
-      <el-tab-pane label="评分与看板" name="board">
+      <el-tab-pane label="评分、看板与简历" name="board">
         <div class="tab-stack">
           <el-card shadow="never">
             <template #header><b>看板与福利调整</b></template>
             <PolicySettings :state="policy" @saved="value => policy = value" />
           </el-card>
+          <ResumeDefaultsCard />
           <CompanyBlacklistCard />
         </div>
       </el-tab-pane>
-      <el-tab-pane label="发送与监测安全" name="safety">
+      <el-tab-pane label="发送与监测安全" name="safety" lazy>
         <div class="tab-stack">
+          <el-alert
+            v-if="workspaceModeReady && !bossConnectorEnabled"
+            type="info"
+            :closable="false"
+            title="当前为纯净通用模式，以下 BOSS 发送与回复监测策略仅在开启浏览器连接器后生效；您仍可预先浏览或调整配置。"
+          />
           <SendingPolicyCard />
           <ChatMonitorPolicyCard />
         </div>

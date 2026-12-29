@@ -73,6 +73,8 @@ vi.mock('../api/sending', () => ({
 vi.mock('../api/settings', () => ({
   addCompanyBlacklist: apiMocks.addCompanyBlacklist,
   getSendingPolicy: apiMocks.getSendingPolicy,
+  getWorkspaceMode: vi.fn(async () => ({ boss_connector_enabled: true, source: 'auto_detected', updated_at: '' })),
+  WORKSPACE_MODE_EVENT: 'job-workbench:workspace-mode-changed',
   notifyBossActivityChanged: vi.fn(),
   saveJobNote: apiMocks.saveJobNote,
 }))
@@ -374,6 +376,7 @@ function makeCounts(): Record<BoardStatus, number> {
     awaiting_reply: 1,
     communicating: 0,
     interviewable: 0,
+    offer: 0,
     rejected: 0,
     hidden: 0,
     early_exit: 0,

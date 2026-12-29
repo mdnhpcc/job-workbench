@@ -198,7 +198,7 @@ onMounted(() => {
         </span>
       </div>
     </template>
-    <p class="note">配置正式模式下 BOSS 打招呼与发送的允许时段、模拟浏览停留、批量发送间隔及每日发送上限。</p>
+    <p class="note">配置开启浏览器连接器后，BOSS 打招呼与发送的允许时段、模拟浏览停留、批量发送间隔及每日发送上限。</p>
     <el-alert
       v-if="sendingPolicyState"
       class="policy-status-alert"

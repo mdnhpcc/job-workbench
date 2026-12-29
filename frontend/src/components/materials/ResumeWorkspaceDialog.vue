@@ -1,20 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElAlert, ElButton, ElDialog, ElInputNumber, ElTag } from 'element-plus'
+import { ElAlert, ElButton, ElDialog, ElInputNumber, ElMessage, ElTag } from 'element-plus'
 import { downloadResume, downloadResumePng } from '../../api/materials'
+import { saveResumeDefaults } from '../../api/settings'
+import { resolveMaterialApiError } from '../../utils/labels'
+import { readSessionState, writeSessionState } from '../../utils/viewState'
 import type { SourceOrder } from '../../api/materials'
 import type { CandidateFacts, ResumeSectionKey } from '../../types/candidate'
 import { DEFAULT_SECTION_ORDER, SECTION_LABELS } from '../../types/candidate'
-import type { MaterialLayout, MaterialRequest, ResumeVersion } from '../../types/materials'
+import type { MaterialLayout, MaterialRequest, ResumeThemeId, ResumeVersion } from '../../types/materials'
 import ResumePreview from './ResumePreview.vue'
 import {
   activeLayoutForResume,
+  activeThemeForResume,
   canMoveProjectContent,
   canMoveWorkContent,
   canReorderSubprojectBlocks,
   cloneSourceOrder,
   countRemovedOrderItems,
+  DEFAULT_RESUME_THEME_ID,
   dragReorderItem,
+  formatShortFactId,
   hasSourceOrderChanges,
   isLayoutPresetActive,
   LAYOUT_PRESETS,
@@ -27,6 +33,8 @@ import {
   removeWorkSubproject,
   reorderSubprojectBlocks,
   resolveFactLabel,
+  resolveFactProvenance,
+  RESUME_THEMES,
   selectedOrder,
   workDisplayBlocks,
   workSubprojectOrderMode,
@@ -56,17 +64,78 @@ const emit = defineEmits<{
 const font = ref(12.0)
 const leading = ref(1.42)
 const margin = ref(11)
-const layoutMode = ref<'stacked' | 'side-by-side'>('stacked')
+const selectedTheme = ref<ResumeThemeId>(DEFAULT_RESUME_THEME_ID)
+const savingDefaults = ref(false)
+const LAYOUT_MODE_KEY = 'jw:resume-workspace:layout-mode'
+
+function resolveInitialLayoutMode(): 'stacked' | 'side-by-side' {
+  const saved = readSessionState<string | null>(LAYOUT_MODE_KEY, null)
+  if (saved === 'stacked' || saved === 'side-by-side') return saved
+  return typeof window !== 'undefined' && window.innerWidth >= 1100 ? 'side-by-side' : 'stacked'
+}
+
+const layoutMode = ref<'stacked' | 'side-by-side'>(resolveInitialLayoutMode())
+
+function toggleLayoutMode() {
+  const next: 'stacked' | 'side-by-side' = layoutMode.value === 'stacked' ? 'side-by-side' : 'stacked'
+  layoutMode.value = next
+  writeSessionState(LAYOUT_MODE_KEY, next)
+}
+
+async function handleSaveAsDefaults() {
+  if (savingDefaults.value || !props.resume) return
+  savingDefaults.value = true
+  try {
+    await saveResumeDefaults({
+      theme_id: selectedTheme.value,
+      font_size_px: font.value,
+      line_height: leading.value,
+      page_margin_mm: margin.value,
+    })
+    ElMessage.success('已将当前模板与排版设为全局默认')
+  } catch (e) {
+    ElMessage.error(resolveMaterialApiError(e, '保存默认配置失败'))
+  } finally {
+    savingDefaults.value = false
+  }
+}
 const sourceOrder = ref<SourceOrder | null>(null)
 const orderUndoStack = ref<SourceOrder[]>([])
+const selectedProvenanceId = ref<string | null>(null)
 
 const isLocked = computed(() => props.busy || props.isReflowing)
 const currentLayout = computed<MaterialLayout>(() => ({
   font_size_px: font.value,
   line_height: leading.value,
   page_margin_mm: margin.value,
+  theme_id: selectedTheme.value,
 }))
 const frozenFacts = computed(() => props.material?.frozen_input?.candidate_facts as CandidateFacts | undefined)
+const selectedProvenance = computed(() =>
+  selectedProvenanceId.value
+    ? resolveFactProvenance(frozenFacts.value, props.resume, selectedProvenanceId.value)
+    : null,
+)
+
+function selectProvenance(factId: string) {
+  selectedProvenanceId.value = selectedProvenanceId.value === factId ? null : factId
+}
+
+function clearProvenance() {
+  selectedProvenanceId.value = null
+}
+
+function isFactPresentInOrder(order: SourceOrder | null, factId: string): boolean {
+  if (!order) return false
+  if (order.skill_ids.includes(factId)) return true
+  for (const ids of Object.values(order.project_content_ids)) {
+    if (ids.includes(factId)) return true
+  }
+  for (const ids of Object.values(order.work_content_ids)) {
+    if (ids.includes(factId)) return true
+  }
+  return false
+}
 const subprojectMode = computed(() => workSubprojectOrderMode(props.material))
 const isGeneral = computed(() => props.resume?.content.template_flow === 'general-v1')
 const fixedProjectContentIds = computed(() => props.material?.source_fixed_project_content_ids ?? {})
@@ -80,6 +149,7 @@ function syncLayoutInputs() {
   font.value = synced.font_size_px
   leading.value = synced.line_height
   margin.value = synced.page_margin_mm
+  selectedTheme.value = activeThemeForResume(props.resume, props.material)
 }
 
 function buildBaselineOrder(): SourceOrder | null {
@@ -219,6 +289,30 @@ watch(
 )
 
 watch(
+  () => props.resume?.id,
+  () => {
+    selectedProvenanceId.value = null
+  },
+)
+
+watch(
+  () => props.modelValue,
+  open => {
+    if (!open) selectedProvenanceId.value = null
+  },
+)
+
+watch(
+  sourceOrder,
+  order => {
+    if (selectedProvenanceId.value && !isFactPresentInOrder(order, selectedProvenanceId.value)) {
+      selectedProvenanceId.value = null
+    }
+  },
+  { deep: true },
+)
+
+watch(
   () => props.syncTick,
   () => {
     syncLayoutInputs()
@@ -239,7 +333,21 @@ function selectPreset(layout: MaterialLayout) {
   font.value = layout.font_size_px
   leading.value = layout.line_height
   margin.value = layout.page_margin_mm
-  emit('apply-layout', { ...layout })
+  emit('apply-layout', {
+    ...layout,
+    theme_id: selectedTheme.value,
+  })
+}
+
+function selectTheme(themeId: ResumeThemeId) {
+  if (isLocked.value || !props.resume || themeId === selectedTheme.value) return
+  selectedTheme.value = themeId
+  emit('apply-layout', {
+    font_size_px: font.value,
+    line_height: leading.value,
+    page_margin_mm: margin.value,
+    theme_id: themeId,
+  })
 }
 
 function applyCurrentLayout() {
@@ -373,7 +481,7 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
           size="small"
           plain
           class="layout-mode-toggle"
-          @click="layoutMode = layoutMode === 'stacked' ? 'side-by-side' : 'stacked'"
+          @click="toggleLayoutMode"
         >
           {{ layoutMode === 'stacked' ? '切换为左右分栏' : '切换为上下排布' }}
         </el-button>
@@ -449,6 +557,39 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
             :title="workspaceError"
           />
 
+          <div class="theme-picker" role="group" aria-label="简历风格模板（0 Token 一键换肤）">
+            <div class="theme-picker-head">
+              <span class="theme-picker-label">简历风格模板（0 Token 一键换肤）</span>
+              <span class="theme-picker-hint">切换模板自动保留当前字号、行距、页边距与顺序</span>
+            </div>
+            <div class="theme-grid">
+              <button
+                v-for="theme in RESUME_THEMES"
+                :key="theme.id"
+                type="button"
+                class="theme-card"
+                :class="{ 'is-active': selectedTheme === theme.id }"
+                :data-theme-id="theme.id"
+                :aria-pressed="selectedTheme === theme.id"
+                :disabled="isLocked"
+                @click="selectTheme(theme.id)"
+              >
+                <span class="theme-swatch" :style="{ background: theme.surface, borderColor: theme.rule }" aria-hidden="true">
+                  <span class="theme-swatch-bar" :style="{ background: theme.accent }" />
+                  <span class="theme-swatch-line" :style="{ background: theme.rule }" />
+                  <span class="theme-swatch-line short" :style="{ background: theme.rule }" />
+                </span>
+                <span class="theme-meta">
+                  <span class="theme-title-row">
+                    <span class="theme-name">{{ theme.name }}</span>
+                    <span class="theme-badge" :style="{ color: theme.accent, background: theme.surface, borderColor: theme.rule }">{{ theme.badge }}</span>
+                  </span>
+                  <span class="theme-desc">{{ theme.description }}</span>
+                </span>
+              </button>
+            </div>
+          </div>
+
           <div class="layout-inputs">
             <label>
               <span>字号 (px)</span>
@@ -467,6 +608,9 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
             <el-button type="primary" plain size="small" :loading="isLocked" :disabled="isLocked" @click="applyCurrentLayout">
               应用版面并生成新版本
             </el-button>
+            <el-button size="small" :loading="savingDefaults" :disabled="isLocked || savingDefaults" @click="handleSaveAsDefaults">
+              将当前模板与排版设为默认
+            </el-button>
           </div>
         </section>
 
@@ -480,6 +624,57 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
                 : '当前工作子项目为「严格按时间倒序」模式，仅支持在各自子项目内微调条目顺序。'
             }}
           </p>
+
+          <div class="provenance-card" :class="{ 'is-selected': !!selectedProvenance }">
+            <template v-if="!selectedProvenance">
+              <p class="provenance-guide">
+                点击下方任意项目正文、工作正文或技能条目，可核对母版来源与原始全文，验证 100% 原文引用未改写。
+              </p>
+            </template>
+            <template v-else>
+              <div class="provenance-head">
+                <div class="provenance-title-group">
+                  <strong>
+                    {{
+                      selectedProvenance.foundInMaster
+                        ? `${selectedProvenance.sectionLabel}${selectedProvenance.parentTitle ? ` · ${selectedProvenance.parentTitle}` : ''}`
+                        : '未定位到母版来源'
+                    }}
+                  </strong>
+                  <el-tag
+                    size="small"
+                    :type="
+                      selectedProvenance.exactMatch
+                        ? 'success'
+                        : !selectedProvenance.foundInMaster
+                          ? 'warning'
+                          : 'danger'
+                    "
+                  >
+                    {{
+                      selectedProvenance.exactMatch
+                        ? '100% 原文一致 · 未改写'
+                        : !selectedProvenance.foundInMaster
+                          ? '未在当前冻结母版定位到原句'
+                          : '正文与母版存在差异'
+                    }}
+                  </el-tag>
+                  <span class="provenance-short-id" :title="selectedProvenance.factId">
+                    编号 #{{ formatShortFactId(selectedProvenance.factId) }}
+                  </span>
+                </div>
+                <el-button size="small" plain @click="clearProvenance">取消选中</el-button>
+              </div>
+              <div v-if="selectedProvenance.foundInMaster" class="provenance-block">
+                <span class="provenance-block-label">冻结事实母版原始全文</span>
+                <p class="provenance-text">{{ selectedProvenance.masterText }}</p>
+              </div>
+              <div v-if="!selectedProvenance.exactMatch && selectedProvenance.resumeText" class="provenance-block">
+                <span class="provenance-block-label">当前简历正文</span>
+                <p class="provenance-text is-diff">{{ selectedProvenance.resumeText }}</p>
+              </div>
+            </template>
+          </div>
 
           <div v-if="sourceOrder.section_order?.length" class="order-section">
             <h4>简历大模块顺序</h4>
@@ -525,15 +720,33 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
                 v-for="(child, childIndex) in sourceOrder.project_content_ids[id]"
                 :key="child"
                 class="order-row"
+                :class="{ 'is-provenance-active': selectedProvenanceId === child }"
                 :draggable="!isLocked && !fixedProjectContentIds[id]?.includes(child)"
                 @dragstart="e => onDragStartItem('projects', id, childIndex, e)"
                 @dragover.prevent
                 @drop.prevent="onDropItem('projects', id, childIndex)"
               >
                 <span class="drag-handle" :class="{ disabled: isLocked || fixedProjectContentIds[id]?.includes(child) }">⋮⋮</span>
-                <span class="row-text">
+                <span
+                  class="row-text is-clickable"
+                  role="button"
+                  tabindex="0"
+                  @click="selectProvenance(child)"
+                  @keydown.enter.prevent="selectProvenance(child)"
+                  @keydown.space.prevent="selectProvenance(child)"
+                >
                   {{ label(child) }}
                   <b v-if="fixedProjectContentIds[id]?.includes(child)">（技术栈固定）</b>
+                  <button
+                    type="button"
+                    class="provenance-pill"
+                    :data-fact-id="child"
+                    title="点击核对事实母版原始全文"
+                    :aria-pressed="selectedProvenanceId === child"
+                    @click.stop="selectProvenance(child)"
+                  >
+                    {{ selectedProvenanceId === child ? '已选中溯源' : '溯源核对' }}
+                  </button>
                 </span>
                 <el-button
                   size="small"
@@ -632,13 +845,33 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
                     v-for="entry in block.items"
                     :key="entry.id"
                     class="order-row"
+                    :class="{ 'is-provenance-active': selectedProvenanceId === entry.id }"
                     :draggable="!isLocked"
                     @dragstart.stop="e => onDragStartItem('work_experiences', String(parentKey), entry.index, e)"
                     @dragover.prevent
                     @drop.stop.prevent="onDropItem('work_experiences', String(parentKey), entry.index)"
                   >
                     <span class="drag-handle" :class="{ disabled: isLocked }">⋮⋮</span>
-                    <span class="row-text">{{ label(entry.id) }}</span>
+                    <span
+                      class="row-text is-clickable"
+                      role="button"
+                      tabindex="0"
+                      @click="selectProvenance(entry.id)"
+                      @keydown.enter.prevent="selectProvenance(entry.id)"
+                      @keydown.space.prevent="selectProvenance(entry.id)"
+                    >
+                      {{ label(entry.id) }}
+                      <button
+                        type="button"
+                        class="provenance-pill"
+                        :data-fact-id="entry.id"
+                        title="点击核对事实母版原始全文"
+                        :aria-pressed="selectedProvenanceId === entry.id"
+                        @click.stop="selectProvenance(entry.id)"
+                      >
+                        {{ selectedProvenanceId === entry.id ? '已选中溯源' : '溯源核对' }}
+                      </button>
+                    </span>
                     <el-button
                       size="small"
                       :disabled="isLocked || !canMoveWorkContent(frozenFacts, sourceOrder, String(parentKey), entry.index, -1)"
@@ -677,13 +910,33 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
               v-for="(id, index) in sourceOrder.skill_ids"
               :key="id"
               class="order-row"
+              :class="{ 'is-provenance-active': selectedProvenanceId === id }"
               :draggable="!isLocked"
               @dragstart="e => onDragStartItem('skills', '', index, e)"
               @dragover.prevent
               @drop.prevent="onDropItem('skills', '', index)"
             >
               <span class="drag-handle" :class="{ disabled: isLocked }">⋮⋮</span>
-              <span class="row-text">{{ label(id) }}</span>
+              <span
+                class="row-text is-clickable"
+                role="button"
+                tabindex="0"
+                @click="selectProvenance(id)"
+                @keydown.enter.prevent="selectProvenance(id)"
+                @keydown.space.prevent="selectProvenance(id)"
+              >
+                {{ label(id) }}
+                <button
+                  type="button"
+                  class="provenance-pill"
+                  :data-fact-id="id"
+                  title="点击核对事实母版原始全文"
+                  :aria-pressed="selectedProvenanceId === id"
+                  @click.stop="selectProvenance(id)"
+                >
+                  {{ selectedProvenanceId === id ? '已选中溯源' : '溯源核对' }}
+                </button>
+              </span>
               <el-button size="small" :disabled="isLocked || index === 0" @click="move(sourceOrder.skill_ids, index, -1)">
                 技能上移
               </el-button>
@@ -765,7 +1018,8 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
 }
 
 .workspace-grid.side-by-side {
-  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
+  grid-template-columns: minmax(0, 1fr) minmax(480px, 1.05fr);
+  gap: 20px;
 }
 
 .workspace-preview-col {
@@ -839,6 +1093,137 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
   margin-left: 0;
 }
 
+.theme-picker {
+  display: grid;
+  gap: 8px;
+}
+
+.theme-picker-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.theme-picker-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.theme-picker-hint {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.theme-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.theme-card:hover:not(:disabled) {
+  border-color: #64748b;
+  background: #f8fafc;
+}
+
+.theme-card.is-active {
+  border-color: #1d4ed8;
+  background: #eff6ff;
+  box-shadow: 0 0 0 1px #1d4ed8;
+}
+
+.theme-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.theme-card:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.theme-swatch {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 44px;
+  padding: 6px 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+
+.theme-swatch-bar {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border-radius: 2px;
+}
+
+.theme-swatch-line {
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: 1px;
+  opacity: 0.85;
+}
+
+.theme-swatch-line.short {
+  width: 68%;
+}
+
+.theme-meta {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.theme-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.theme-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.theme-badge {
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.theme-desc {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #475569;
+}
+
 .layout-inputs {
   display: flex;
   align-items: center;
@@ -857,6 +1242,13 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
 .layout-submit {
   display: flex;
   justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.layout-submit :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .source-order {
@@ -944,14 +1336,132 @@ const onDropSubproject = (workId: string, targetBlockIndex: number) => {
   border-bottom: 1px dashed #f1f5f9;
 }
 
+.order-row :deep(.el-button) {
+  flex-shrink: 0;
+}
+
 .order-row:last-child {
   border-bottom: none;
+}
+
+.order-row.is-provenance-active {
+  background: #eff6ff;
+  border-radius: 6px;
+  outline: 1px solid #bfdbfe;
 }
 
 .row-text {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.row-text.is-clickable {
+  cursor: pointer;
+}
+
+.row-text.is-clickable:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.provenance-pill {
+  margin-left: 8px;
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+  cursor: pointer;
+  vertical-align: middle;
+  font-family: inherit;
+}
+
+.provenance-pill:hover {
+  background: #dbeafe;
+}
+
+.provenance-card {
+  padding: 12px 14px;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  background: #f8fbff;
+  display: grid;
+  gap: 8px;
+}
+
+.provenance-card.is-selected {
+  border-color: #93c5fd;
+  background: #f0f7ff;
+}
+
+.provenance-guide,
+.provenance-meta,
+.provenance-text {
+  margin: 0;
+}
+
+.provenance-guide {
+  font-size: 13px;
+  color: #475569;
+  line-height: 1.5;
+}
+
+.provenance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.provenance-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.provenance-short-id {
+  font-size: 11px;
+  color: #64748b;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.provenance-meta {
+  font-size: 12px;
+  color: #475569;
+}
+
+.provenance-block {
+  display: grid;
+  gap: 4px;
+}
+
+.provenance-block-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.provenance-text {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #dbeafe;
+  background: #ffffff;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #0f172a;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.provenance-text.is-diff {
+  border-color: #fecaca;
+  background: #fef2f2;
 }
 
 .drag-handle {

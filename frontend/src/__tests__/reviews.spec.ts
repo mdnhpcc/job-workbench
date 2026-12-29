@@ -8,8 +8,8 @@ const deferred=<T>()=>{let resolve!:(value:T)=>void;let reject!:(value:unknown)=
 describe('stage four review UI contract',()=>{
   afterEach(()=>vi.unstubAllGlobals())
 
-  it('replaces screening and board placeholders while preserving all six routes',()=>{
-    expect(routes.filter(route=>route.meta?.title).map(route=>route.path)).toEqual(['/overview','/candidates','/jobs','/screening','/board','/settings'])
+  it('replaces screening and board placeholders while preserving all seven routes',()=>{
+    expect(routes.filter(route=>route.meta?.title).map(route=>route.path)).toEqual(['/overview','/candidates','/jobs','/screening','/board','/diagnostics','/settings'])
     expect(String((routes.find(route=>route.path==='/screening')?.component as {__name?:string})?.__name)).toBe('ScreeningView')
     expect(String((routes.find(route=>route.path==='/board')?.component as {__name?:string})?.__name)).toBe('JobBoardView')
   })

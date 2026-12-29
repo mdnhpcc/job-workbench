@@ -9,6 +9,7 @@ from typing import Any
 from backend.collection.repository import canonical_json, now_text, quota_date, sha256_text
 from backend.db import connect, transaction
 from backend.materials.repository import MaterialRepository
+from backend.platforms import compute_job_capabilities
 
 
 class SendConflict(RuntimeError):
@@ -36,7 +37,8 @@ FOLLOWUP_TRANSITIONS = {
     "pending_contact": {"awaiting_reply", "hidden"},
     "awaiting_reply": {"communicating", "interviewable", "rejected", "hidden", "restore"},
     "communicating": {"interviewable", "rejected", "hidden", "restore"},
-    "interviewable": {"rejected", "hidden", "restore"},
+    "interviewable": {"offer", "rejected", "hidden", "restore"},
+    "offer": {"rejected", "hidden", "restore"},
     "rejected": {"hidden", "restore"},
     "hidden": {"restore"},
 }
@@ -98,7 +100,7 @@ class SendRepository:
                 raise SendConflict("APPROVAL_INPUT_INVALID")
             with connect(self.path) as cx:
                 job = cx.execute(
-                    "SELECT id,stable_job_id,normalized_url,title,company,availability FROM jobs WHERE id=?",
+                    "SELECT id,platform,ingest_mode,stable_job_id,normalized_url,title,company,availability FROM jobs WHERE id=?",
                     (item["job_id"],),
                 ).fetchone()
                 resume = (
@@ -113,7 +115,16 @@ class SendRepository:
                     "SELECT request_id FROM greeting_versions WHERE id=?",
                     (item["greeting_version_id"],),
                 ).fetchone()
-            if not job or job["availability"] != "active" or not greeting or (item.get("resume_version_id") and not resume):
+            if not job:
+                raise SendConflict("APPROVAL_INPUT_INVALID")
+            capabilities = compute_job_capabilities(
+                platform=job["platform"],
+                normalized_url=job["normalized_url"],
+                stable_job_id=job["stable_job_id"],
+            )
+            if not capabilities["can_send_via_connector"]:
+                raise SendConflict("PLATFORM_SEND_UNSUPPORTED")
+            if job["availability"] != "active" or not greeting or (item.get("resume_version_id") and not resume):
                 raise SendConflict("APPROVAL_INPUT_INVALID")
             greeting_material = self.materials.request(str(greeting["request_id"]))
             if greeting_material["job_id"] != item["job_id"]:
@@ -197,9 +208,18 @@ class SendRepository:
                 if status == "hidden":
                     raise SendConflict("JOB_HIDDEN")
                 job = cx.execute(
-                    "SELECT stable_job_id,normalized_url,title,company,availability FROM jobs WHERE id=?",
+                    "SELECT platform,ingest_mode,stable_job_id,normalized_url,title,company,availability FROM jobs WHERE id=?",
                     (job_id,),
                 ).fetchone()
+                if not job:
+                    raise SendConflict("APPROVAL_INPUT_DRIFT")
+                capabilities = compute_job_capabilities(
+                    platform=job["platform"],
+                    normalized_url=job["normalized_url"],
+                    stable_job_id=job["stable_job_id"],
+                )
+                if not capabilities["can_send_via_connector"]:
+                    raise SendConflict("PLATFORM_SEND_UNSUPPORTED")
                 resume = (
                     cx.execute(
                         "SELECT r.request_id,r.artifact_json,r.artifact_sha256,m.job_id "
@@ -586,7 +606,14 @@ class SendRepository:
             )
             return self._task(cx, task_id)
 
-    def followup(self, job_id: int, action: str, expected_version_seq: int) -> dict[str, Any]:
+    def followup(
+        self,
+        job_id: int,
+        action: str,
+        expected_version_seq: int,
+        *,
+        resume_version_id: str | None = None,
+    ) -> dict[str, Any]:
         with transaction(self.path) as cx:
             if not cx.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
                 raise KeyError("JOB_NOT_FOUND")
@@ -607,12 +634,39 @@ class SendRepository:
                 if previous not in FOLLOWUP_TRANSITIONS or previous == "hidden":
                     raise SendIntegrityError("FOLLOWUP_RESTORE_STATUS_INVALID")
                 new_status = previous
+            bound_resume_id: str | None = None
+            if resume_version_id is not None:
+                cleaned_resume_id = str(resume_version_id).strip()
+                if new_status not in {"awaiting_reply", "communicating", "interviewable"}:
+                    raise SendConflict("RESUME_BINDING_NOT_ALLOWED_FOR_STATUS")
+                if not cleaned_resume_id:
+                    raise SendConflict("RESUME_VERSION_INVALID_FOR_JOB")
+                valid_resume = cx.execute(
+                    """SELECT 1
+                    FROM resume_versions r
+                    JOIN material_requests m ON m.id = r.request_id
+                    WHERE r.id = ?
+                      AND m.job_id = ?
+                      AND m.resume_status = 'success'
+                      AND m.status IN ('completed', 'partial')
+                      AND json_extract(r.artifact_json, '$.cleanup.status') IS NULL""",
+                    (cleaned_resume_id, job_id),
+                ).fetchone()
+                if valid_resume is None:
+                    raise SendConflict("RESUME_VERSION_INVALID_FOR_JOB")
+                bound_resume_id = cleaned_resume_id
             cursor = cx.execute(
-                """INSERT INTO job_followup_status_versions(job_id,status,previous_status,source,created_at)
-                VALUES(?,?,?,'manual',?)""",
-                (job_id, new_status, current, now_text()),
+                """INSERT INTO job_followup_status_versions(job_id,status,previous_status,source,created_at,resume_version_id)
+                VALUES(?,?,?,'manual',?,?)""",
+                (job_id, new_status, current, now_text(), bound_resume_id),
             )
-            return {"job_id": job_id, "status": new_status, "previous_status": current, "version_seq": cursor.lastrowid}
+            return {
+                "job_id": job_id,
+                "status": new_status,
+                "previous_status": current,
+                "version_seq": cursor.lastrowid,
+                "resume_version_id": bound_resume_id,
+            }
 
     def transition_awaiting_to_communicating(self, job_id: int, note: str = "") -> dict[str, Any] | None:
         """Transition a single awaiting_reply job to communicating after detecting a genuine HR reply."""
@@ -712,5 +766,15 @@ class SendRepository:
                     if seq
                     else None
                 )
-                result[job_id] = {"status": status, "version_seq": seq, "status_updated_at": updated_at}
+                bound_row = cx.execute(
+                    "SELECT resume_version_id FROM job_followup_status_versions "
+                    "WHERE job_id=? AND resume_version_id IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                    (job_id,),
+                ).fetchone()
+                result[job_id] = {
+                    "status": status,
+                    "version_seq": seq,
+                    "status_updated_at": updated_at,
+                    "resume_version_id": str(bound_row[0]) if bound_row else None,
+                }
             return result

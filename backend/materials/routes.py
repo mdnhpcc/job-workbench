@@ -9,7 +9,18 @@ from backend.materials.repository import MaterialConflict, MaterialIntegrityErro
 from backend.materials.renderer import MaterialRenderError
 from backend.materials.service import content_disposition_attachment
 from backend.runtime_paths import UnsafeRuntimePath
-from backend.materials.schemas import BatchMaterialRequest, CreateMaterialRequest, EditGreetingRequest, RegenerateGreetingRequest, ReflowRequest, PrepareInterviewRequest, SourceOrderRequest
+from backend.materials.schemas import (
+    BatchMaterialRequest,
+    CreateMaterialRequest,
+    EditGreetingRequest,
+    ExtractExposedGapsRequest,
+    InterviewRecordCreateRequest,
+    InterviewRecordUpdateRequest,
+    PrepareInterviewRequest,
+    ReflowRequest,
+    RegenerateGreetingRequest,
+    SourceOrderRequest,
+)
 from typing import Literal
 
 
@@ -41,9 +52,12 @@ _MATERIAL_INTEGRITY_MESSAGES:dict[str,str]={
     "RESUME_VERSION_HASH_DRIFT":"历史简历版本完整性校验异常，请重新生成新版本。",
     "GREETING_VERSION_HASH_DRIFT":"历史打招呼语版本完整性校验异常，请重新生成新版本。",
     "RESUME_ARTIFACT_CLEANED":"历史简历产物文件已清理，请重新生成新版本。",
+    "RESUME_ARTIFACT_MISSING":"简历导出文件不存在，请重新生成后再试。",
     "MODEL_MODE_DISABLED":"材料模型适配器已禁用。",
-    "JOB_NOT_ACTIVE":"当前岗位未处于在招状态且非沟通中/可面试跟进状态，暂不可生成材料或准备面试。",
+    "JOB_NOT_ACTIVE":"当前岗位未处于在招状态且非沟通中/可面试/已拿 Offer 跟进状态，暂不可生成材料或准备面试。",
     "INTERVIEW_SETTINGS_INVALID":"模拟面试轮次、模式、追问强度或时长参数无效，请核对后重试。",
+    "INTERVIEW_ROUND_NAME_REQUIRED":"请填写面试轮次名称（如技术一面、HR面）。",
+    "RESUME_VERSION_INVALID_FOR_JOB":"所选简历版本不存在或不属于当前岗位，请刷新后重试。",
     "INTERVIEW_FACTS_MISSING":"尚未保存候选人事实库，请先前往「候选人资料」保存后再准备面试。",
     "INTERVIEW_JD_VERSION_INVALID":"该岗位尚无可用的职位详情或准备缓存，请先刷新岗位详情后再试。",
     "PARENT_GREETING_MISSING":"前置打招呼语版本不存在，请刷新后重试。",
@@ -55,6 +69,7 @@ _MATERIAL_INTEGRITY_MESSAGES:dict[str,str]={
     "GREETING_FORBIDDEN_PHRASE":"招呼语包含禁止表述（如已发送/保证胜任/精通所有），请修改后重试。",
     "GREETING_EVIDENCE_TEXT_MISSING":"招呼语正文未体现所引用经历的真实内容，请调整后重试。",
     "GREETING_EXPLICIT_CONTRADICTION":"招呼语包含资料中未提及的精通或年限宣称，请核实后重试。",
+    "INVALID_RESUME_THEME":"所选简历模板主题不受支持，请重新选择。",
 }
 
 
@@ -118,7 +133,11 @@ def regenerate(payload:RegenerateGreetingRequest,request:Request):
     return _call(lambda:_service(request).regenerate_greeting(payload.request_id,payload.resume_version_id,payload.expected_current_greeting_id))
 
 @router.post("/resumes/reflow")
-def reflow(payload:ReflowRequest,request:Request):return _call(lambda:_service(request).reflow(payload.resume_version_id,payload.expected_current_resume_id,{"font_size_px":payload.font_size_px,"line_height":payload.line_height,"page_margin_mm":payload.page_margin_mm}))
+def reflow(payload:ReflowRequest,request:Request):
+    layout={"font_size_px":payload.font_size_px,"line_height":payload.line_height,"page_margin_mm":payload.page_margin_mm}
+    if payload.theme_id is not None:
+        layout["theme_id"]=payload.theme_id
+    return _call(lambda:_service(request).reflow(payload.resume_version_id,payload.expected_current_resume_id,layout))
 
 @router.get("/resumes/{resume_id}/pages/{page}")
 def page(resume_id:str,page:int,request:Request):
@@ -190,4 +209,72 @@ def interview_prepare(job_id:int,payload:PrepareInterviewRequest,request:Request
         extra_context=payload.extra_context,
         job_note=_job_note(request,job_id),
         include_job_note=payload.include_job_note,
+        include_jd_hard_gaps=payload.include_jd_hard_gaps,
+        include_past_exposed_gaps=payload.include_past_exposed_gaps,
     )),headers={"Cache-Control":"no-store"})
+
+
+@router.get("/jobs/{job_id}/interview/records")
+def list_interview_records(job_id: int, request: Request):
+    return JSONResponse(
+        _call(lambda: _service(request).list_interview_records(job_id)),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/jobs/{job_id}/interview/records")
+def create_interview_record(job_id: int, payload: InterviewRecordCreateRequest, request: Request):
+    return JSONResponse(
+        _call(
+            lambda: _service(request).create_interview_record(
+                job_id,
+                round_name=payload.round_name,
+                interview_at=payload.interview_at,
+                resume_version_id=payload.resume_version_id,
+                notes_text=payload.notes_text,
+                external_debrief_text=payload.external_debrief_text,
+                exposed_gaps=payload.exposed_gaps,
+            )
+        ),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.put("/jobs/{job_id}/interview/records/{record_id}")
+def update_interview_record(
+    job_id: int,
+    record_id: int,
+    payload: InterviewRecordUpdateRequest,
+    request: Request,
+):
+    return JSONResponse(
+        _call(
+            lambda: _service(request).update_interview_record(
+                job_id,
+                record_id,
+                round_name=payload.round_name,
+                interview_at=payload.interview_at,
+                resume_version_id=payload.resume_version_id,
+                notes_text=payload.notes_text,
+                external_debrief_text=payload.external_debrief_text,
+                exposed_gaps=payload.exposed_gaps,
+            )
+        ),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.delete("/jobs/{job_id}/interview/records/{record_id}")
+def delete_interview_record(job_id: int, record_id: int, request: Request):
+    return JSONResponse(
+        _call(lambda: _service(request).delete_interview_record(job_id, record_id)),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/jobs/{job_id}/interview/extract-gaps")
+def extract_interview_gaps(job_id: int, payload: ExtractExposedGapsRequest, request: Request):
+    return JSONResponse(
+        _call(lambda: _service(request).extract_interview_gaps(job_id, payload.debrief_text)),
+        headers={"Cache-Control": "no-store"},
+    )

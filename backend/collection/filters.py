@@ -16,29 +16,96 @@ class SalaryRange:
     unit: Literal["month", "hour", "unknown", "negotiable"] = "unknown"
 
 
-_RANGE = re.compile(r"(?P<low>\d+(?:\.\d+)?)\s*[Kk]?\s*[-—－~至]\s*(?P<high>\d+(?:\.\d+)?)\s*[Kk]")
+_MONTHLY_RANGE = re.compile(
+    r"(?P<low>\d+(?:\.\d+)?)(?P<low_unit>万元|千元|万|千|[KkWw]|元)?"
+    r"[-—－–~至]"
+    r"(?P<high>\d+(?:\.\d+)?)(?P<high_unit>万元|千元|万|千|[KkWw]|元)?"
+    r"(?P<suffix>(?:(?:·|•|・|\*)?\d+薪)|(?:(?:/|／)月|每月))?"
+)
+_MONTHLY_SINGLE = re.compile(
+    r"^[¥￥]?(?P<val>\d+(?:\.\d+)?)(?P<unit>万元|千元|万|千|[KkWw]|元)"
+    r"(?:(?:·|•|・|\*)?\d+薪|(?:/|／)月|每月)?$"
+)
+
+
+def _scale_to_k(value: float, unit: str) -> float:
+    if unit in {"万", "万元", "W", "w"}:
+        return round(value * 10.0, 4)
+    if unit in {"千", "千元", "K", "k"}:
+        return round(value, 4)
+    if unit == "元":
+        return round(value / 1000.0, 4)
+    return round(value, 4)
 
 
 def normalize_city(value: str) -> str:
     """Keep the explicitly supplied city, without inferring from the search."""
-    return re.split(r"[·•・]", str(value or ""), maxsplit=1)[0].strip()
+    first = re.split(r"[\s·•・\-－]+", str(value or "").strip(), maxsplit=1)[0].strip()
+    if len(first) > 1 and first.endswith("市"):
+        first = first[:-1].strip()
+    return first
 
 
 def parse_salary(value: str) -> SalaryRange:
     text = re.sub(r"\s+", "", str(value or ""))
+    if not text:
+        return SalaryRange(None, None, False)
     if "面议" in text or "open" in text.lower():
         return SalaryRange(None, None, False, True, "negotiable")
-    if re.search(r"(?:/|／|每)(?:小?时|h(?:our)?\b)|时薪", text, re.IGNORECASE):
+    if re.search(r"(?:/|／|每)(?:小?时|h(?:our)?\b)|时薪|按小时", text, re.IGNORECASE):
         return SalaryRange(None, None, False, False, "hour")
-    if re.search(r"(?:/|／|每)(?:年|天|日|周)|年薪|日薪", text):
+    if re.search(r"(?:/|／|每)(?:年|天|日|周|次|单|班|趟|件)|年薪|日薪|日结|周薪|按天|按周|按次|按单|按件", text):
         return SalaryRange(None, None, False)
-    match = _RANGE.search(text)
-    if not match:
-        return SalaryRange(None, None, False)
-    low, high = float(match.group("low")), float(match.group("high"))
-    if low > high:
-        return SalaryRange(None, None, False)
-    return SalaryRange(low, high, True, False, "month")
+
+    range_match = _MONTHLY_RANGE.search(text)
+    if range_match:
+        low_raw = float(range_match.group("low"))
+        high_raw = float(range_match.group("high"))
+        low_unit = range_match.group("low_unit") or ""
+        high_unit = range_match.group("high_unit") or ""
+        suffix = range_match.group("suffix") or ""
+
+        if low_unit or high_unit or suffix:
+            if low_unit and high_unit:
+                low_k = _scale_to_k(low_raw, low_unit)
+                high_k = _scale_to_k(high_raw, high_unit)
+            elif high_unit:
+                high_k = _scale_to_k(high_raw, high_unit)
+                if high_unit != "元" and low_raw >= 500:
+                    low_k = round(low_raw / 1000.0, 4)
+                else:
+                    low_k = _scale_to_k(low_raw, high_unit)
+            elif low_unit:
+                low_k = _scale_to_k(low_raw, low_unit)
+                if low_unit != "元" and high_raw >= 500:
+                    high_k = round(high_raw / 1000.0, 4)
+                else:
+                    high_k = _scale_to_k(high_raw, low_unit)
+            else:
+                # Suffix like '/月' without explicit unit: only interpret realistic yuan values (>= 500).
+                if low_raw >= 500 and high_raw >= 500:
+                    low_k = round(low_raw / 1000.0, 4)
+                    high_k = round(high_raw / 1000.0, 4)
+                else:
+                    return SalaryRange(None, None, False)
+
+            if (low_unit == "元" or high_unit == "元") and low_k < 0.5:
+                return SalaryRange(None, None, False)
+
+            if 0 < low_k <= high_k:
+                return SalaryRange(low_k, high_k, True, False, "month")
+            return SalaryRange(None, None, False)
+
+    single_match = _MONTHLY_SINGLE.match(text)
+    if single_match:
+        val_raw = float(single_match.group("val"))
+        unit = single_match.group("unit")
+        if unit == "元" and val_raw < 500:
+            return SalaryRange(None, None, False)
+        val_k = _scale_to_k(val_raw, unit)
+        if val_k > 0:
+            return SalaryRange(val_k, val_k, True, False, "month")
+    return SalaryRange(None, None, False)
 
 
 def salary_matches_range(salary_text: str, *, min_k: int | None = None, max_k: int | None = None) -> bool:
@@ -64,9 +131,24 @@ _HEADHUNTER_COMPANY = re.compile(
     r"(?:猎头|人才服务|人力资源(?:服务|外包|代理|派遣)|劳务派遣|外包服务)"
 )
 _DAILY_OR_HOURLY = re.compile(
-    r"(?:/|／|每)(?:小?时|天|日|h(?:our)?\b)|时薪|日薪|日结|按天结算|按小时",
+    r"(?:/|／|每)(?:小?时|天|日|周|h(?:our)?\b)|时薪|日薪|日结|周薪|按天(?:结算)?|按小时|按周(?:结算)?",
     re.IGNORECASE,
 )
+_GENERIC_TITLE_TERMS: tuple[str, ...] = tuple(
+    sorted(
+        (
+            "主管工程师", "负责人工程师", "副总裁", "总经理", "副总经理",
+            "项目经理", "部门经理", "团队经理", "负责人", "主管", "经理",
+            "总监", "专员", "工程师", "管理员", "顾问", "助理", "实习生",
+            "管培生", "培训生", "专家", "主任", "总裁", "高级", "资深",
+            "初级", "中级", "师",
+        ),
+        key=len,
+        reverse=True,
+    )
+)
+_KEYWORD_SPLIT_RE = re.compile(r"[\s/·\-—,，、:：()（）]+")
+_HAS_ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 _INACTIVE_HR_EXPLICIT = re.compile(
     r"(?:近半年|半年内|半年前|近一年|一年内|一年前|两年前|数月前|多月前|多年前|很久前)活跃|长期未活跃"
 )
@@ -147,13 +229,49 @@ def is_headhunter_or_agency(card: dict) -> bool:
 
 
 def is_daily_or_hourly_salary(salary_text: str) -> bool:
-    """Return True when salary explicitly indicates hourly or daily pay."""
+    """Return True when salary explicitly indicates hourly, daily, or weekly pay."""
     text = re.sub(r"\s+", "", str(salary_text or ""))
     if not text:
         return False
     if parse_salary(text).unit == "hour":
         return True
     return bool(_DAILY_OR_HOURLY.search(text))
+
+
+def extract_keyword_roots(keyword: str) -> list[str]:
+    """Strip generic position terms (longest first) and split keyword into domain roots."""
+    text = str(keyword or "").strip()
+    if not text:
+        return []
+    stripped = text
+    for term in _GENERIC_TITLE_TERMS:
+        stripped = stripped.replace(term, " ")
+    roots = [part.strip() for part in _KEYWORD_SPLIT_RE.split(stripped) if part.strip()]
+    return list(dict.fromkeys(roots))
+
+
+def is_title_relevant_to_keyword(title: str, keyword: str) -> bool:
+    """Return True when job title matches any domain root from keyword (or roots are empty)."""
+    roots = extract_keyword_roots(keyword)
+    if not roots:
+        return True
+    raw_title = str(title or "")
+    if not raw_title.strip():
+        return False
+    lower_title = raw_title.lower()
+    compact_title = re.sub(r"\s+", "", raw_title)
+    compact_lower = compact_title.lower()
+    for root in roots:
+        if _HAS_ASCII_LETTER_RE.search(root):
+            right_boundary = r"(?![a-z])" if (root.isascii() and root.isalpha() and len(root) >= 3) else r"(?![a-z0-9])"
+            pattern = re.compile(r"(?<![a-z0-9])" + re.escape(root.lower()) + right_boundary)
+            target = lower_title if root.isascii() else compact_lower
+            if pattern.search(target):
+                return True
+        else:
+            if root in compact_title:
+                return True
+    return False
 
 
 def prefilter(
@@ -163,11 +281,12 @@ def prefilter(
     salary_filter: dict | None = None,
     skip_headhunter: bool = False,
     skip_daily_or_hourly: bool = False,
+    filter_irrelevant_titles: bool = False,
     blacklisted_companies: list[str] | None = None,
 ) -> tuple[bool, str]:
     if blacklisted_companies and matching_blacklisted_company(str(card.get("company") or ""), blacklisted_companies):
         return False, "company_blacklisted"
-    cities = set(search.get("cities") or [])
+    cities = {normalize_city(c) for c in (search.get("cities") or []) if normalize_city(c)}
     city = normalize_city(card.get("city") or "")
     if city and cities and city not in cities:
         return False, "city_rejected"
@@ -186,4 +305,8 @@ def prefilter(
         return False, "headhunter_rejected"
     if skip_daily_or_hourly and is_daily_or_hourly_salary(card.get("salary") or ""):
         return False, "daily_or_hourly_rejected"
+    if filter_irrelevant_titles:
+        keywords = [str(kw).strip() for kw in (search.get("keywords") or []) if str(kw).strip()]
+        if keywords and not any(is_title_relevant_to_keyword(str(card.get("title") or ""), kw) for kw in keywords):
+            return False, "irrelevant_title_rejected"
     return True, "kept_unknown_or_eligible"

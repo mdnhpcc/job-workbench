@@ -205,6 +205,14 @@ def test_settings_and_monitoring_risk_cooldown_http_routes(tmp_path: Path, monke
     with TestClient(app) as client:
         hdrs = _headers(client)
 
+        mode_enabled = client.put(
+            "/api/settings/workspace-mode",
+            headers=hdrs,
+            json={"boss_connector_enabled": True},
+        )
+        assert mode_enabled.status_code == 200
+        assert mode_enabled.json()["boss_connector_enabled"] is True
+
         initial = client.get("/api/settings/risk-cooldown")
         assert initial.status_code == 200
         assert initial.json()["active"] is False
@@ -249,3 +257,68 @@ def test_settings_and_monitoring_risk_cooldown_http_routes(tmp_path: Path, monke
         # Manual scan succeeds after clear
         scan_ok = client.post("/api/monitoring/chat-replies/scan", headers=hdrs, json={})
         assert scan_ok.status_code == 200
+
+
+def test_risk_cooldown_four_platform_isolation_corrupt_json_exact_expiry_and_invalid_platform_422(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # 1. Store-level: corrupt single platform JSON, exact expires_at == now boundary, and single-platform clear isolation
+    cd_iso = tmp_path / "cd-iso"
+    cd_iso.mkdir(parents=True, exist_ok=True)
+    store = RiskCooldownStore(cd_iso, default_minutes=15)
+    t0 = datetime(2026, 12, 27, 10, 0, 0, tzinfo=SHANGHAI)
+    t_exact_exp = datetime(2026, 12, 27, 10, 15, 0, tzinfo=SHANGHAI)
+
+    for plat in ("boss", "liepin", "51job", "zhilian"):
+        state = store.trigger("collection", "safety_captcha", platform=plat, clock=lambda: t0)
+        assert state["active"] is True
+
+    # Exact expiry boundary (expires_at == now) is inactive
+    assert store.status(platform="liepin", clock=lambda: t_exact_exp)["active"] is False
+
+    # Corrupting one platform's file affects ONLY that platform; the other 3 remain active!
+    store.path_for("liepin").write_text("{broken-json", encoding="utf-8")
+    assert store.status(platform="liepin", clock=lambda: t0)["active"] is False
+    for other in ("boss", "51job", "zhilian"):
+        assert store.status(platform=other, clock=lambda: t0)["active"] is True
+
+    # Clearing one platform leaves the other platforms completely untouched
+    store.clear(platform="51job", clock=lambda: t0)
+    assert store.status(platform="51job", clock=lambda: t0)["active"] is False
+    assert store.status(platform="boss", clock=lambda: t0)["active"] is True
+    assert store.status(platform="zhilian", clock=lambda: t0)["active"] is True
+
+    # 2. HTTP routes: invalid platform -> 422 UNSUPPORTED_PLATFORM; clearing one platform leaves remaining 3 active
+    rt = tmp_path / "api-cd-iso"
+    monkeypatch.setenv("JOB_WORKBENCH_TASK_ROOT", str(tmp_path))
+    monkeypatch.setenv("JOB_WORKBENCH_RUNTIME_ROOT", str(rt))
+    monkeypatch.setenv("JOB_WORKBENCH_ADAPTER_MODE", "fixture")
+
+    with TestClient(app) as client:
+        hdrs = _headers(client)
+        for plat in ("boss", "liepin", "51job", "zhilian"):
+            app.state.risk_cooldown_store.trigger("collection", "safety_rate_limit", platform=plat, minutes=15)
+
+        bad_get = client.get("/api/settings/risk-cooldown", params={"platform": "unknown_site"})
+        assert bad_get.status_code == 422
+        assert bad_get.json()["error"]["code"] == "UNSUPPORTED_PLATFORM"
+
+        bad_clear = client.post("/api/settings/risk-cooldown/clear", headers=hdrs, params={"platform": "unknown_site"}, json={})
+        assert bad_clear.status_code == 422
+        assert bad_clear.json()["error"]["code"] == "UNSUPPORTED_PLATFORM"
+
+        bad_activity = client.get("/api/settings/boss-activity/today", params={"platform": "unknown_site"})
+        assert bad_activity.status_code == 422
+        assert bad_activity.json()["error"]["code"] == "UNSUPPORTED_PLATFORM"
+
+        # Clear ONLY zhilian -> boss, liepin, 51job remain active
+        cleared_zl = client.post("/api/settings/risk-cooldown/clear", headers=hdrs, params={"platform": "zhilian"}, json={})
+        assert cleared_zl.status_code == 200
+        assert cleared_zl.json()["active"] is False
+        assert cleared_zl.json()["platform"] == "zhilian"
+
+        for remaining in ("boss", "liepin", "51job"):
+            st = client.get("/api/settings/risk-cooldown", params={"platform": remaining})
+            assert st.status_code == 200
+            assert st.json()["active"] is True
+            assert st.json()["platform"] == remaining

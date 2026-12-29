@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 
-from backend.collection.cities import SNAPSHOT_CITY_CODE, city_code
+from backend.collection.adapters import CollectorRegistry, default_registry
 from backend.collection.repository import CollectionRepository
 from backend.collection.runner import CollectionRunner
 from backend.collection.schemas import CreateTaskRequest
@@ -41,61 +41,72 @@ class CollectionService:
         *,
         observability: RuntimeObservability | None = None,
         risk_cooldown_store=None,
+        platform_connector_factories: dict | None = None,
+        registry: CollectorRegistry | None = None,
     ):
         self.repository = repository
         self.preparation = preparation
         self.observability = observability
         self.risk_cooldown_store = risk_cooldown_store
+        self.registry = registry or default_registry()
         self.runner = CollectionRunner(
             repository,
             preparation,
             connector_factory,
             observability=observability,
             risk_cooldown_store=risk_cooldown_store,
+            registry=self.registry,
+            platform_connector_factories=platform_connector_factories,
         )
         self._execution_lock = threading.Lock()
         self._shared_execution_lock = shared_execution_lock or threading.Lock()
         self.send_repository = None
 
-    def _ensure_not_in_cooldown(self) -> None:
+    def _ensure_not_in_cooldown(self, platform: str = "boss") -> None:
         if self.risk_cooldown_store is None:
             return
-        state = self.risk_cooldown_store.status()
+        state = self.risk_cooldown_store.status(platform=platform)
         if state.get("active"):
-            raise CollectionRiskCooldownActive(self.risk_cooldown_store.format_block_message(state))
+            raise CollectionRiskCooldownActive(self.risk_cooldown_store.format_block_message(state, platform=platform))
 
     def create(self, request: CreateTaskRequest) -> dict:
-        self._ensure_not_in_cooldown()
+        platform = request.platform
+        adapter = self.registry.get(platform)
+        self._ensure_not_in_cooldown(platform)
         if not self._shared_execution_lock.acquire(blocking=False):
             raise CollectionExecutionActive("EXECUTION_ACTIVE")
         try:
-            if self.send_repository is not None:
+            if platform == "boss" and self.send_repository is not None:
                 with connect(self.repository.path) as cx:
                     if self.send_repository.active_send(cx):
                         raise CollectionExecutionActive("SEND_ACTIVE")
             search = request.search.model_dump(mode="json")
-            search[SNAPSHOT_CITY_CODE] = city_code(request.search.cities[0])
+            search[adapter.snapshot_city_code_key] = adapter.resolve_city_code(request.search.cities[0])
             salary_filter = current_salary_filter(self.repository.path)
             task_id = self.repository.create_task(
                 request.fixture_id,
                 search,
                 request.settings.model_dump(mode="json"),
+                platform=platform,
                 local_salary_filter=salary_filter,
             )
-            self.runner.cleanup_preserved_tab()
+            if platform == "boss":
+                self.runner.cleanup_preserved_tab()
             return self.repository.task(task_id)
         finally:
             self._shared_execution_lock.release()
 
     def run(self, task_id: str, *, continued: bool = False) -> dict:
-        self._ensure_not_in_cooldown()
+        task = self.repository.task(task_id)
+        platform = str(task.get("platform") or "boss")
+        self._ensure_not_in_cooldown(platform)
         if not self._shared_execution_lock.acquire(blocking=False):
             raise CollectionExecutionActive("COLLECTION_EXECUTION_ACTIVE")
         if not self._execution_lock.acquire(blocking=False):
             self._shared_execution_lock.release()
             raise CollectionExecutionActive("COLLECTION_EXECUTION_ACTIVE")
         try:
-            if self.send_repository is not None:
+            if platform == "boss" and self.send_repository is not None:
                 from backend.db import connect
                 with connect(self.repository.path) as cx:
                     if self.send_repository.active_send(cx):

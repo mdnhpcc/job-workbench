@@ -15,6 +15,8 @@ SCORE_LIMITS = {
     "tools_industry_match": 15,
 }
 EARLY_EXIT_TYPES = {"empty_jd", "non_target_direction"}
+EARLY_EXIT_ALLOWED_KEYS = frozenset({"schema_version", "decision_type", "early_exit_type", "early_exit_reason"})
+EXTRACTED_META_FIELDS = ("extracted_company", "extracted_title", "extracted_salary", "extracted_city")
 BOTTOM_STATUSES = {"hit", "clear", "unknown"}
 BONUS_STATUSES = {"match", "mismatch", "unknown"}
 SCHEDULE_CATEGORIES = {"single_day_off", "double_day_off", "alternate_weekends", "unknown"}
@@ -320,13 +322,10 @@ def validate_review_response(response_text: str, review_input: dict[str, Any]) -
         if not isinstance(exit_reason, str) or not exit_reason.strip():
             errors.append("EARLY_EXIT_REASON_REQUIRED")
             messages.append("早退分支必须填写一句具体的 early_exit_reason。")
-        forbidden_fields = ("role_summary", "scores", "primary_reason", "bottom_line_checks", "bonus_checks", "benefits")
-        for key in forbidden_fields:
-            val = parsed.get(key)
-            if key in parsed and val not in (None, "", [], {}):
-                errors.append("EARLY_EXIT_FORBIDDEN_FIELDS")
-                messages.append(f"早退分支严禁输出 {key} 等完整评估字段。")
-                break
+        extra_early_keys = set(parsed) - EARLY_EXIT_ALLOWED_KEYS
+        if extra_early_keys:
+            errors.append("EARLY_EXIT_FORBIDDEN_FIELDS")
+            messages.append(f"早退分支严禁输出额外字段：{sorted(extra_early_keys)}。")
         if errors:
             return ValidatedReview(None, sorted(set(errors)), messages)
         return ValidatedReview(
@@ -414,6 +413,48 @@ def validate_review_response(response_text: str, review_input: dict[str, Any]) -
             ),
         }
 
+    normalized_hard_gaps: list[str] = []
+    if "jd_hard_gaps" in parsed:
+        raw_gaps = parsed["jd_hard_gaps"]
+        if not isinstance(raw_gaps, list) or len(raw_gaps) > 3:
+            errors.append("INVALID_JD_HARD_GAPS")
+            messages.append("jd_hard_gaps 必须是长度 0 到 3 的字符串数组。")
+        else:
+            seen_gaps: set[str] = set()
+            gaps_ok = True
+            for item in raw_gaps:
+                if not isinstance(item, str):
+                    gaps_ok = False
+                    break
+                cleaned = item.strip()
+                if not (1 <= len(cleaned) <= 32):
+                    gaps_ok = False
+                    break
+                if cleaned not in seen_gaps:
+                    seen_gaps.add(cleaned)
+                    normalized_hard_gaps.append(cleaned)
+            if not gaps_ok:
+                errors.append("INVALID_JD_HARD_GAPS")
+                messages.append("jd_hard_gaps 每项必须是 1 到 32 字的非空字符串。")
+
+    normalized_extracted: dict[str, str | None] = {key: None for key in EXTRACTED_META_FIELDS}
+    for key in EXTRACTED_META_FIELDS:
+        if key not in parsed:
+            continue
+        raw_val = parsed[key]
+        if raw_val is None:
+            normalized_extracted[key] = None
+        elif isinstance(raw_val, str):
+            cleaned = raw_val.strip()
+            if len(cleaned) > 80:
+                errors.append(f"INVALID_{key.upper()}")
+                messages.append(f"{key} 长度不能超过 80 字符。")
+            else:
+                normalized_extracted[key] = cleaned or None
+        else:
+            errors.append(f"INVALID_{key.upper()}")
+            messages.append(f"{key} 必须是字符串或 null。")
+
     if errors:
         return ValidatedReview(None, sorted(set(errors)), messages, downgrades)
 
@@ -423,6 +464,11 @@ def validate_review_response(response_text: str, review_input: dict[str, Any]) -
         "role_summary": str(role_summary).strip(),
         "scores": normalized_scores,
         "primary_reason": str(reason).strip(),
+        "jd_hard_gaps": normalized_hard_gaps,
+        "extracted_company": normalized_extracted["extracted_company"],
+        "extracted_title": normalized_extracted["extracted_title"],
+        "extracted_salary": normalized_extracted["extracted_salary"],
+        "extracted_city": normalized_extracted["extracted_city"],
         "bottom_line_checks": normalized_bottom,
         "bonus_checks": normalized_bonus,
         "benefits": normalized_benefits,

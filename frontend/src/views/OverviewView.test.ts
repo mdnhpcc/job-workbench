@@ -141,6 +141,7 @@ function makeSummary(overrides: Partial<OverviewSummary> = {}): OverviewSummary 
         awaiting_reply: 1,
         communicating: 1,
         interviewable: 1,
+        offer: 0,
         rejected: 1,
         hidden: 0,
         early_exit: 2,
@@ -219,6 +220,7 @@ describe('OverviewView', () => {
       expect(text).toContain('已精筛 / 通过')
       expect(text).toContain('待沟通 / 等回复')
       expect(text).toContain('沟通中 / 可面试')
+      expect(text).toContain('已拿 Offer')
       expect(text).toContain('通过率 60%')
       expect(text).toContain('回复率 50%')
       expect(text).not.toContain('开始前建议先补齐')
@@ -292,6 +294,10 @@ describe('OverviewView', () => {
       expect(text).toContain('配置 API Key')
       expect(overviewSource).toContain('to="/settings?tab=connect"')
       expect(overviewSource).toContain('to="/settings?tab=safety"')
+      expect(overviewSource).toContain('to="/diagnostics"')
+      expect(overviewSource).toContain('未计入空闲时段折扣及不同模型/服务商差价')
+      const diagLinks = findByTag(root, 'a').filter(a => a.props.href === '/diagnostics')
+      expect(diagLinks.length).toBeGreaterThanOrEqual(2)
     } finally {
       unmount()
     }

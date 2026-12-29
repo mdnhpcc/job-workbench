@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ from backend.materials.prompts import (
     TEMPLATE_VERSION,
     VALIDATION_VERSION,
 )
+from backend.materials.themes import DEFAULT_RESUME_THEME_ID, resolve_theme_id
 from backend.preparation.repository import load_valid_preparation
 from backend.profiles.schemas import (
     CandidateFacts,
@@ -40,11 +43,11 @@ class MaterialIntegrityError(RuntimeError):
     pass
 
 
-ELIGIBLE_CLOSED_FOLLOWUP_STATUSES = frozenset({"communicating", "interviewable"})
+ELIGIBLE_CLOSED_FOLLOWUP_STATUSES = frozenset({"communicating", "interviewable", "offer"})
 
 
 def job_material_eligible(cx: sqlite3.Connection, job: sqlite3.Row | None) -> bool:
-    """Allow active jobs, or paused/closed jobs whose latest followup status is communicating/interviewable."""
+    """Allow active jobs, or paused/closed jobs whose latest followup status is communicating/interviewable/offer."""
     if job is None:
         return False
     if str(job["availability"]) == "active":
@@ -61,8 +64,64 @@ def _id(prefix: str) -> str:
 
 
 class MaterialRepository:
-    def __init__(self, path: Path):
+    def __init__(
+        self,
+        path: Path,
+        *,
+        default_layout_provider: Callable[[], dict[str, Any]] | None = None,
+    ):
         self.path = path
+        self._default_layout_provider = default_layout_provider
+
+    def _default_layout(self) -> dict[str, Any]:
+        fallback: dict[str, Any] = {
+            "font_size_px": 12.0,
+            "line_height": 1.42,
+            "page_margin_mm": 11,
+        }
+        if self._default_layout_provider is None:
+            return dict(fallback)
+        try:
+            raw = self._default_layout_provider()
+        except Exception:
+            return dict(fallback)
+        if not isinstance(raw, dict):
+            return dict(fallback)
+        try:
+            font = raw.get("font_size_px")
+            leading = raw.get("line_height")
+            margin = raw.get("page_margin_mm")
+            if isinstance(font, bool) or isinstance(leading, bool) or isinstance(margin, bool):
+                return dict(fallback)
+            font_val = round(float(font), 1)
+            leading_val = round(float(leading), 2)
+            if isinstance(margin, float):
+                if not math.isfinite(margin) or not margin.is_integer():
+                    return dict(fallback)
+                margin_val = int(margin)
+            elif isinstance(margin, int):
+                margin_val = margin
+            else:
+                return dict(fallback)
+            if (
+                not math.isfinite(font_val)
+                or not math.isfinite(leading_val)
+                or not (11.0 <= font_val <= 15.0)
+                or not (1.22 <= leading_val <= 1.65)
+                or not (8 <= margin_val <= 22)
+            ):
+                return dict(fallback)
+            cleaned: dict[str, Any] = {
+                "font_size_px": font_val,
+                "line_height": leading_val,
+                "page_margin_mm": margin_val,
+            }
+            theme_id = resolve_theme_id(raw.get("theme_id"))
+            if theme_id != DEFAULT_RESUME_THEME_ID:
+                cleaned["theme_id"] = theme_id
+            return cleaned
+        except (TypeError, ValueError):
+            return dict(fallback)
 
     def interrupt_orphaned(self) -> int:
         with transaction(self.path) as cx:
@@ -278,7 +337,16 @@ class MaterialRepository:
         raw = canonical_json(frozen)
         request_id = _id("material")
         created = now_text()
-        layout_raw = canonical_json(layout or {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11})
+        effective_layout = (
+            layout
+            if layout is not None
+            else (
+                {"font_size_px": 12.0, "line_height": 1.42, "page_margin_mm": 11}
+                if request_kind == "greeting"
+                else self._default_layout()
+            )
+        )
+        layout_raw = canonical_json(effective_layout)
         resume_status = "skipped" if request_kind == "greeting" else "pending"
         greeting_status = "skipped" if request_kind == "resume" else "pending"
         return {
@@ -448,7 +516,7 @@ class MaterialRepository:
     def request(self, request_id: str) -> dict[str, Any]:
         with connect(self.path) as cx:
             row = cx.execute(
-                "SELECT m.*,j.stable_job_id,j.title,j.company "
+                "SELECT m.*,j.stable_job_id,j.title,j.company,j.ingest_mode "
                 "FROM material_requests m JOIN jobs j ON j.id=m.job_id WHERE m.id=?",
                 (request_id,),
             ).fetchone()

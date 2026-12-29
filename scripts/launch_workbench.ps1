@@ -273,9 +273,12 @@ if (-not (Test-Path -LiteralPath $FrontendDistIndex -PathType Leaf)) {
     Fail 'FRONTEND_DIST_MISSING' '未找到前端页面构建产物（frontend/dist/index.html）。请先构建前端页面或使用已包含 frontend/dist 的 Release 包。'
 }
 
-# Set interpreter isolation env vars BEFORE probing dependencies so user site-packages cannot mask missing deps.
+# Set interpreter isolation env vars BEFORE probing dependencies so host env or user site-packages cannot interfere.
+Remove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue
+Remove-Item Env:VIRTUAL_ENV -ErrorAction SilentlyContinue
 $env:PYTHONNOUSERSITE = '1'
 $env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = $ProjectRoot
 
 $PythonRunnerKind = ''
 $PythonCommand = ''
@@ -283,6 +286,7 @@ $PythonPrefixArgs = @()
 $PythonVersionText = ''
 $NeedsBootstrap = $false
 
+$PortablePython = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'runtime\py\python.exe'))
 $BundledVenvPython = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'work\environment\venv\Scripts\python.exe'))
 $LocalVenvDir = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot '.venv'))
 $LocalVenvPython = [System.IO.Path]::GetFullPath((Join-Path $LocalVenvDir 'Scripts\python.exe'))
@@ -290,7 +294,14 @@ $PyProjectPath = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'pyprojec
 $UvLockPath = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot 'uv.lock'))
 $UvCmd = Get-Command uv -ErrorAction SilentlyContinue
 
-if (Test-Path -LiteralPath $BundledVenvPython -PathType Leaf) {
+if (Test-Path -LiteralPath $PortablePython -PathType Leaf) {
+    $PythonRunnerKind = 'portable-python'
+    $PythonCommand = $PortablePython
+    $PortableInfo = Test-PythonVersion $PortablePython @()
+    if ($PortableInfo.found) {
+        $PythonVersionText = $PortableInfo.version
+    }
+} elseif (Test-Path -LiteralPath $BundledVenvPython -PathType Leaf) {
     $PythonRunnerKind = 'bundled-venv'
     $PythonCommand = $BundledVenvPython
     $BundledInfo = Test-PythonVersion $BundledVenvPython @()

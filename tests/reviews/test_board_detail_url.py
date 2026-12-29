@@ -29,7 +29,7 @@ def test_board_projects_detail_url_for_regular_and_early_exit_items(tmp_path: Pa
     db_path = stage4_database(tmp_path, job_count=2)
     job3_id = add_job(db_path, 2)
     with transaction(db_path) as connection:
-        connection.execute("UPDATE jobs SET normalized_url='' WHERE id=?", (job3_id,))
+        connection.execute("UPDATE jobs SET normalized_url=NULL WHERE id=?", (job3_id,))
 
     repo = ReviewRepository(db_path)
     svc = ReviewService(repo, MixedBoardReviewer())

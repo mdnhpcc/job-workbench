@@ -61,8 +61,8 @@ const toggle = (id: number, checked: boolean) =>
           :model-value="reasoningEffort"
           @update:model-value="value => emit('update:reasoningEffort', value as 'low' | 'high')"
         >
-          <el-radio value="high">high（默认精准）</el-radio>
-          <el-radio value="low">low（省钱极速）</el-radio>
+          <el-radio value="high">深度思考（默认精准）</el-radio>
+          <el-radio value="low">轻量思考（省钱极速）</el-radio>
         </el-radio-group>
       </template>
       <span v-else class="provider-effort-note">
@@ -79,8 +79,9 @@ const toggle = (id: number, checked: boolean) =>
     <p v-if="error" class="error">{{ error }}</p>
 
     <div v-if="mode === 'quantity'" class="quantity">
-      <span>实际不足时按当前名单执行：</span>
+      <span>本次自动筛选数量（取最新未筛前 N 岗，不足按实际执行）：</span>
       <el-input-number
+        aria-label="本次自动筛选数量"
         :model-value="quantity"
         :min="1"
         :max="50"

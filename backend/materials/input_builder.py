@@ -12,7 +12,7 @@ from backend.profiles.limits import (
     MAX_SELECTION_WORK_ITEMS,
 )
 from backend.profiles.schemas import active_resume_selection, effective_fixed_min_items
-from backend.reviews.input_builder import candidate_fact_entries, ordered_json
+from backend.reviews.input_builder import candidate_fact_entries, is_contact_basic_info, ordered_json
 
 SHANGHAI = timezone(timedelta(hours=8))
 SALARY_PREFERENCE_KEYS = frozenset({"salary_range", "salary_min_k", "salary_max_k"})
@@ -71,7 +71,10 @@ def greeting_fact_entries(facts: dict[str, Any]) -> tuple[list[dict[str, str]], 
         ("skills", "S"),
     )
     for section, prefix in prefixes:
-        for idx, item in enumerate(facts.get(section, []), start=1):
+        raw_items = facts.get(section, [])
+        if section == "basic_info":
+            raw_items = [item for item in raw_items if not is_contact_basic_info(item)]
+        for idx, item in enumerate(raw_items, start=1):
             if item.get("id"):
                 short_to_uuid[f"{prefix}{idx}"] = str(item["id"])
     for p_idx, parent in enumerate(facts.get("projects", []), start=1):
@@ -145,12 +148,21 @@ def build_greeting_model_payload(
 
 
 def build_greeting_user_message(model_payload: dict[str, Any]) -> str:
-    """Serialize greeting model payload preserving strict 5-layer key order without leaking internal job_ref if omitted."""
-    # Emit clean model-visible job dict inside <greeting_input> while retaining ordered insertion.
-    visible_job = {k: v for k, v in (model_payload.get("job") or {}).items() if k != "job_ref"}
+    """Serialize greeting model payload preserving strict 5-layer key order without internal IDs or unused preferences."""
+    raw_job = model_payload.get("job") or {}
+    visible_job = {
+        k: raw_job[k]
+        for k in ("title", "company", "jd_text", "screening_conclusion")
+        if k in raw_job
+    }
+    raw_prefs = model_payload.get("preferences") or {}
+    visible_prefs = {
+        "greeting_preference": raw_prefs.get("greeting_preference", ""),
+        "current_year_month": raw_prefs.get("current_year_month", ""),
+    }
     clean_payload = {
         "candidate_facts": model_payload.get("candidate_facts", []),
-        "preferences": model_payload.get("preferences", {}),
+        "preferences": visible_prefs,
         "job": visible_job,
     }
     return (
@@ -199,7 +211,10 @@ def resume_fact_entries(
         ("certificates", "C"),
     ):
         rows = []
-        for idx, item in enumerate(facts.get(section) or [], start=1):
+        raw_items = facts.get(section) or []
+        if section == "basic_info":
+            raw_items = [item for item in raw_items if not is_contact_basic_info(item)]
+        for idx, item in enumerate(raw_items, start=1):
             sid = f"{prefix}{idx}"
             uid = str(item.get("id") or "")
             label = str(item.get("label") or "")
@@ -470,11 +485,18 @@ def build_resume_model_payload(
 
 
 def build_resume_user_message(model_payload: dict[str, Any]) -> str:
-    """Serialize Resume Selection v2.0 payload preserving strict 5-layer prefix key order."""
+    """Serialize Resume Selection v2.0 payload preserving strict 5-layer prefix key order without internal control keys."""
     visible_job = {k: v for k, v in (model_payload.get("job") or {}).items() if k not in {"id", "job_ref"}}
+    raw_prefs = model_payload.get("preferences") or {}
+    visible_prefs = {
+        "target_directions": raw_prefs.get("target_directions", []),
+        "target_core_work": raw_prefs.get("target_core_work", ""),
+        "excluded_work": raw_prefs.get("excluded_work", ""),
+        "current_year_month": raw_prefs.get("current_year_month", ""),
+    }
     clean_payload = {
         "candidate_facts": model_payload.get("candidate_facts", {}),
-        "preferences": model_payload.get("preferences", {}),
+        "preferences": visible_prefs,
         "job": visible_job,
     }
     return (

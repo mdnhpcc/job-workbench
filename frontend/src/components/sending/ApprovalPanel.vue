@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, defineComponent, h, onMounted, ref, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElAlert, ElButton, ElCheckbox, ElCollapse, ElCollapseItem, ElTag } from 'element-plus'
+import { createLatestRequestGate } from '../../api/reviews'
 import { materialHistory, previewPage } from '../../api/materials'
 import { approveSending, runSendingBatch, sendingConfig } from '../../api/sending'
 import type { MaterialRequest } from '../../types/materials'
@@ -20,15 +21,23 @@ const CollapseWrapper = defineComponent({
   },
 })
 
-const props = defineProps<{
-  jobId: number
-  company: string
-  title: string
-  refreshKey?: number
-  embedded?: boolean
-  initialSelected?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    jobId: number
+    company: string
+    title: string
+    refreshKey?: number
+    embedded?: boolean
+    initialSelected?: boolean
+    canSendViaConnector?: boolean
+  }>(),
+  {
+    canSendViaConnector: true,
+  },
+)
 const emit = defineEmits<{ selection: [item: ApprovalItem | null]; sent: []; updated: []; 'edit-greeting': [] }>()
+
+const connectorSendSupported = computed(() => props.canSendViaConnector !== false)
 
 const history = ref<MaterialRequest[]>([])
 const error = ref('')
@@ -59,6 +68,7 @@ const ready = computed(() => {
 
 const item = computed<ApprovalItem | null>(() => {
   if (ready.value?.greeting.review_status !== 'ready') return null
+  if (!connectorSendSupported.value) return null
   const resume = ready.value.resume
   if (sendImages.value && !resume) return null
   return {
@@ -70,6 +80,7 @@ const item = computed<ApprovalItem | null>(() => {
 })
 
 const batchItem = computed<ApprovalItem | null>(() => {
+  if (!connectorSendSupported.value) return null
   if (!ready.value || ready.value.greeting.review_status !== 'ready' || !ready.value.greeting.text.trim()) {
     return null
   }
@@ -91,21 +102,32 @@ watch(
 )
 
 function publishSelection() {
-  emit('selection', selected.value ? batchItem.value : null)
+  emit('selection', connectorSendSupported.value && selected.value ? batchItem.value : null)
 }
 
-async function load() {
-  try {
-    history.value = await materialHistory(props.jobId)
+const historyGate = createLatestRequestGate<{ jobId: number; items: MaterialRequest[] }>({
+  success({ jobId, items }) {
+    if (props.jobId !== jobId) return
+    history.value = items
     error.value = ''
     publishSelection()
-  } catch (value) {
+  },
+  error(value) {
     error.value = value instanceof Error ? materialErrorLabel(value.message) : '材料读取失败'
-  }
+  },
+  settled() {},
+})
+
+function load() {
+  const jobId = props.jobId
+  return historyGate.run(async () => ({
+    jobId,
+    items: await materialHistory(jobId),
+  }))
 }
 
 async function confirm() {
-  if (!item.value || runtimeMode.value === 'disabled') return
+  if (busy.value || !connectorSendSupported.value || !item.value || runtimeMode.value === 'disabled') return
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -148,17 +170,29 @@ watch(
   [() => props.jobId, () => props.refreshKey],
   ([jobId], [prevJobId]) => {
     if (jobId !== prevJobId) {
+      historyGate.invalidate()
       selected.value = Boolean(props.initialSelected)
       history.value = []
+      error.value = ''
       notice.value = ''
     }
     load()
   },
 )
+
+onBeforeUnmount(() => {
+  historyGate.invalidate()
+})
 </script>
 <template>
   <CollapseWrapper :embedded="embedded" title="审核并确认发送">
     <div class="approval">
+      <el-alert
+        v-if="!connectorSendSupported"
+        type="warning"
+        :closable="false"
+        title="当前岗位暂不支持通过连接器发送（非 BOSS 平台、手动占位岗位或缺少有效原帖链接），请复制招呼语后前往原平台人工投递。"
+      />
       <el-alert v-if="runtimeMode === 'disabled'" type="warning" :closable="false" :title="modeMessage" />
       <el-alert
         v-if="runtimeMode === 'production'"

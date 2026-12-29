@@ -70,6 +70,211 @@ jobs:
           --ignore=tests/profiles/test_resume_direct_import.py
           --ignore=tests/sending/test_native_boss_cdp_runtime.py
 
+  backend-macos:
+    name: Backend (macOS / Python 3.13)
+    runs-on: macos-latest
+    env:
+      PYTHONPATH: "."
+      PYTHONDONTWRITEBYTECODE: "1"
+      JOB_WORKBENCH_TASK_ROOT: work/ci-macos-task
+      JOB_WORKBENCH_RUNTIME_ROOT: work/ci-macos-task/runtime
+      JOB_WORKBENCH_ADAPTER_MODE: disabled
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.13
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install locked Python dependencies
+        run: uv sync --frozen
+
+      - name: Prepare isolated macOS CI runtime directory
+        run: mkdir -p work/ci-macos-task/runtime work/ci-macos-resume-artifacts
+
+      - name: Set up Node 24 for frontend bundle build
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend static bundle
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run macOS compatibility, security, and launcher tests
+        run: >
+          uv run python -m pytest -q
+          tests/core/test_macos_platform_compat.py
+          tests/core/test_key_store.py
+          tests/settings/test_connectivity_and_activity.py
+          tests/core/test_macos_launcher_and_packaging.py
+
+      - name: Smoke test macOS launcher check-only and live server
+        run: |
+          set -euo pipefail
+          bash -n scripts/launch_workbench.sh "启动工作台.command"
+          check_out="$(bash scripts/launch_workbench.sh --check-only --task-root work/ci-macos-launcher-smoke --adapter-mode disabled)"
+          echo "$check_out"
+          uv run python -c '
+          import json, sys
+          raw = sys.argv[1]
+          marker = "launch-check-ok "
+          line = next((ln for ln in raw.splitlines() if marker in ln), None)
+          assert line is not None, raw
+          payload = json.loads(line.split(marker, 1)[1])
+          assert payload["status"] == "ok", payload
+          assert payload["adapter_mode"] == "disabled", payload
+          assert payload["frontend_dist"].endswith("frontend/dist/index.html"), payload
+          ' "$check_out"
+
+          SMOKE_PORT="$(uv run python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          bash scripts/launch_workbench.sh --no-browser --port "$SMOKE_PORT" --max-port-attempts 5 --task-root work/ci-macos-launcher-smoke --adapter-mode disabled > work/ci-macos-launcher.log 2>&1 &
+          SERVER_PID=$!
+          cleanup() {
+            if kill -0 "$SERVER_PID" 2>/dev/null; then
+              kill "$SERVER_PID" 2>/dev/null || true
+              wait "$SERVER_PID" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          uv run python -c '
+          import json, sys, time, urllib.request
+          port = int(sys.argv[1])
+          deadline = time.monotonic() + 30.0
+          while time.monotonic() < deadline:
+              try:
+                  with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2.0) as resp:
+                      if resp.status == 200 and json.loads(resp.read().decode("utf-8"))["status"] == "ok":
+                          break
+              except Exception:
+                  time.sleep(0.3)
+          else:
+              raise RuntimeError(f"macOS launcher server did not become healthy on port {port}")
+
+          with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/settings/chrome-cdp", timeout=3.0) as resp:
+              assert resp.status == 200
+              data = json.loads(resp.read().decode("utf-8"))
+          assert data["os_family"] == "darwin", data
+          assert data["shell_label"] == "终端（Terminal）", data
+          assert "--remote-debugging-port=" in data["launch_command"], data
+          print("macos-live-smoke-ok", data["os_family"], data["shell_label"])
+          ' "$SMOKE_PORT"
+
+      - name: Verify real macOS 4-theme resume PDF/PNG export
+        run: |
+          uv run python -c '
+          import shutil
+          from pathlib import Path
+          from backend.materials.renderer import ResumeRenderer, resolve_render_browser
+          from backend.materials.themes import RESUME_THEME_IDS
+          from backend.runtime_config import load_runtime_config
+
+          root = Path.cwd().resolve()
+          config = load_runtime_config()
+          browser = resolve_render_browser(config.chromium_path)
+          print("macos-render-browser:", browser)
+          materials_root = root / "work" / "ci-macos-task" / "runtime" / "macos-theme-export"
+          artifacts_dir = root / "work" / "ci-macos-resume-artifacts"
+          artifacts_dir.mkdir(parents=True, exist_ok=True)
+          renderer = ResumeRenderer(
+              materials_root=materials_root,
+              template_path=root / "templates" / "resume_v1.html",
+              browser=config.chromium_path,
+              pdfinfo=config.pdfinfo_path,
+              pdftoppm=config.pdftoppm_path,
+              regular_font=config.regular_font_path,
+              bold_font=config.bold_font_path,
+          )
+          sample_content = {
+              "visual_template": "visual-master-v2",
+              "basic_info": [
+                  {"id": "bi_name", "label": "姓名", "text": "虚构候选人"},
+                  {"id": "bi_phone", "label": "手机", "text": "138-0000-0000"},
+                  {"id": "bi_email", "label": "邮箱", "text": "demo@example.invalid"},
+                  {"id": "bi_city", "label": "期望城市", "text": "上海", "show_in_header": True},
+                  {"id": "bi_exp", "label": "工作年限", "text": "5 年", "show_in_header": True},
+              ],
+              "summary": [{"id": "sum_1", "text": "聚焦高并发后端服务、工程质量体系与跨平台桌面工具研发。"}],
+              "skills": [{"id": "sk_1", "text": "Python / FastAPI / Vue 3 / TypeScript / SQLite / Playwright"}],
+              "work_experiences": [
+                  {
+                      "id": "w_1",
+                      "company": "虚构星辰科技",
+                      "position": "高级全栈工程师",
+                      "time": "2022.06 - 2025.12",
+                      "content": [
+                          {"id": "wc_1", "text": "主导本地离线求职工作台架构设计与跨平台兼容改造，核心接口 P99 延迟低于 50ms。"},
+                          {"id": "wc_2", "text": "建设自动化单测与双平台 Release 打包链路，覆盖 Windows 与 macOS 环境。"},
+                      ],
+                  }
+              ],
+              "projects": [
+                  {
+                      "id": "p_1",
+                      "name": "本地离线文档排版引擎",
+                      "role": "负责人",
+                      "time": "2023.04 - 2025.08",
+                      "tech_stack": "Python | Playwright | pypdfium2",
+                      "content": [
+                          {"id": "pc_1", "text": "实现多主题 A4 PDF 与逐页高清 PNG 离线导出，并支持阶梯式控页校验。"},
+                      ],
+                  }
+              ],
+              "education": [{"id": "edu_1", "text": "虚构大学 | 软件工程 | 全日制本科 | 2021"}],
+              "certificates": [{"id": "cert_1", "text": "软考高级系统架构设计师"}],
+          }
+          expected_themes = ("classic-blue", "ink-compact", "modern-slate", "executive-pine")
+          assert tuple(RESUME_THEME_IDS) == expected_themes, RESUME_THEME_IDS
+          for theme_id in expected_themes:
+              layout = {"theme_id": theme_id, "font_size_px": 12.6, "line_height": 1.42, "page_margin_mm": 14}
+              artifact = renderer.render(f"ci-macos-{theme_id}", "res-1", sample_content, layout)
+              renderer.verify_artifact(artifact, f"ci-macos-{theme_id}", "res-1")
+              page_count = artifact["pdf"]["page_count"]
+              assert page_count in (1, 2), artifact["pdf"]
+              shutil.copy2(artifact["pdf"]["path"], artifacts_dir / f"{theme_id}.pdf")
+              for page in artifact["pages"]:
+                  page_num = page["page"]
+                  shutil.copy2(page["path"], artifacts_dir / f"{theme_id}-page-{page_num}.png")
+              print(f"macos-theme-ok theme={theme_id} pages={page_count}")
+          '
+
+      - name: Upload macOS resume theme preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-resume-theme-previews
+          path: work/ci-macos-resume-artifacts/
+          if-no-files-found: error
+
+      - name: Run macOS cross-platform fast backend test suite
+        run: >
+          uv run python -m pytest -m "not slow" -q tests
+          --ignore=tests/core/test_environment.py
+          --ignore=tests/core/test_lifecycle.py
+          --ignore=tests/core/test_runtime.py
+          --ignore=tests/core/test_lightweight_portable_release.py
+          --ignore=tests/core/test_stage5c3_release_and_docs.py
+          --ignore=tests/core/test_start_path_resolution.py
+          --ignore=tests/test_ag_harness.py
+          --ignore=tests/test_ag_harness_docs.py
+          --ignore=tests/test_ag_harness_public_sync.py
+          --ignore=tests/test_gembridge_workspace.py
+          --ignore=tests/collection/test_connector_terminal_failure.py
+          --ignore=tests/materials/test_debrief_photo_projection.py
+          --ignore=tests/materials/test_resume_dialog_and_ui_polish.py
+          --ignore=tests/materials/test_resume_export_and_resilience.py
+          --ignore=tests/materials/test_resume_master_v1.py
+          --ignore=tests/materials/test_resume_template_general.py
+          --ignore=tests/materials/test_resume_visual_master.py
+          --ignore=tests/profiles/test_resume_direct_import.py
+          --ignore=tests/sending/test_native_boss_cdp_runtime.py
+
   frontend:
     name: Frontend (Ubuntu / Node 24)
     runs-on: ubuntu-latest

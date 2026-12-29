@@ -36,6 +36,17 @@
 | Noto Sans CJK SC | 2.004 | SIL Open Font License 1.1 |
 | BossHunter（选择性参考） | commit `bdba43a879ff37e58075fa2767554a4a8529d007` | PolyForm Noncommercial License 1.0.0；仅本地非商业验证，本项目不就商业分发作许可保证 |
 
+## Windows 轻量免装绿包（`job-workbench-win64-portable.zip`）第三方开源声明
+
+通过 `./scripts/build_release_zip.ps1 -IncludeLightweightPortable` 构建的 Windows 轻量免装绿包仅内置精简后的纯生产运行时（`runtime/py/`），不包含任何 GPL / AGPL / LGPL 组件：
+
+- **`python-build-standalone` / CPython 3.13.15（PSF-2.0）**：内置独立 Windows x86_64 运行时位于 `runtime/py/`，随包完整保留 `runtime/py/LICENSE.txt`。
+- **纯生产 Python 依赖（MIT / BSD-3-Clause / Apache-2.0）**：按 `uv.lock` 仅装配非开发依赖（不含 `pytest`、`httpx`、`pypdf` 等开发/测试包），各依赖包完整许可证与版权声明保留在 `runtime/py/Lib/site-packages/*.dist-info/licenses/` 及对应 `.dist-info` 目录中。
+- **`pypdfium2` 与 PDFium（Apache-2.0 / BSD-3-Clause）**：用于本地 PDF 逐页渲染与页数校验，内置 PDFium 及上游组件许可证文件完整保留在 `runtime/py/Lib/site-packages/pypdfium2-*.dist-info/licenses/`。
+- **`pdfminer.six`（MIT）**：用于本地无外部二进制依赖的 PDF 简历文本解析与导入，许可证保留在对应 `.dist-info` 目录中。
+- **Playwright Python driver 与内置 Node.js 24（Apache-2.0 / MIT）**：位于 `runtime/py/Lib/site-packages/playwright/driver/`，用于浏览器打印及无系统 Node.js 时的原生 WebSocket CDP 兜底运行，随包完整保留 `runtime/py/Lib/site-packages/playwright/driver/LICENSE`。
+- **零 Poppler / 零内置 Chromium / 零第三方字体**：本轻量免装绿包**不内置 Poppler、不内置 Chromium、不内置任何第三方字体文件**；简历 PDF 渲染直接复用用户 Windows 本机已安装的浏览器（Microsoft Edge 或 Google Chrome）与系统字体。
+
 ## 系统字体与便携运行时再分发说明
 
 - **不分发商业字体**：[`templates/resume_visual_master_v2.html`](../templates/resume_visual_master_v2.html) 仅通过 CSS `local(...)` 按需调用用户 Windows 本机已安装的 `Microsoft YaHei` / `Arial` 系统字体，项目仓库与 Release 打包产物**不包含、也不再分发**任何商业 `.ttf` / `.ttc` 字体文件。
